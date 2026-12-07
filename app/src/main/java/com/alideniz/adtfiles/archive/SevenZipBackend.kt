@@ -178,7 +178,7 @@ internal object SevenZipBackend {
         private val ctx: TaskContext,
         private val testMode: Boolean,
     ) : IArchiveExtractCallback, ICryptoGetTextPassword {
-        var total = 0L
+        private var totalBytes = 0L
         var currentIndex = -1
         var currentMode: ExtractAskMode? = null
         var currentOut: BufferedOutputStream? = null
@@ -188,12 +188,12 @@ internal object SevenZipBackend {
         var passwordNeeded = false
 
         override fun setTotal(total: Long) {
-            this.total = total
+            this.totalBytes = total
         }
 
         override fun setCompleted(complete: Long) {
             if (ctx.isCancelled) throw SevenZipException("İptal edildi")
-            ctx.progress(complete, total, entries[currentIndex]?.name ?: "")
+            ctx.progress(complete, totalBytes, entries[currentIndex]?.name ?: "")
         }
 
         override fun cryptoGetTextPassword(): String {
