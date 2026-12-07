@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.alideniz.adtfiles"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.alideniz.adtfiles"
