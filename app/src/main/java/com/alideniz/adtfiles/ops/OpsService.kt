@@ -35,6 +35,8 @@ class OpsService : Service() {
     private var loop: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
+    /** Son teslim alınan başlatma kimliği: stopSelf(startId) yolda bekleyen yeni bir başlatmayı ezmesin diye. */
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -58,6 +60,7 @@ class OpsService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         // startForegroundService sonrası her durumda hemen ön plana geç (aksi halde sistem çökertir).
         goForeground(buildNotification())
         if (intent?.action == ACTION_CANCEL) {
@@ -144,19 +147,22 @@ class OpsService : Service() {
         return b.build()
     }
 
-    private fun stopEverything() {
+    private fun stopEverything(force: Boolean = false) {
         if (foreground) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             }
             foreground = false
         }
-        stopSelf()
+        // Koşulsuz stopSelf(), henüz onStartCommand'ı gelmemiş yeni bir startForegroundService isteğini de
+        // durdurur ve sistem "startForegroundService() did not then call startForeground()" ile uygulamayı çökertir.
+        // stopSelf(startId) yalnızca daha yeni başlatma yoksa durdurur; varsa onStartCommand döngüyü yeniden kurar.
+        if (force) stopSelf() else stopSelf(lastStartId)
     }
 
     /** Android 15: dataSync süre sınırı doldu — kibarca dur (işler sürer, yalnız bildirim kalkar). */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopEverything()
+        stopEverything(force = true)
     }
 
     override fun onDestroy() {

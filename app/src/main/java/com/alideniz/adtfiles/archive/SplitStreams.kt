@@ -252,6 +252,12 @@ internal class VolumedOutStream(private val basePath: String, private val volume
 internal class OpenCallback(
     private val firstPath: String,
     private val password: String?,
+    /**
+     * 7-Zip'e bildirilecek ad (PropID.NAME). ".001" parçaları zaten [MultiPartInStream] ile birleştirildiğinden
+     * burada uzantısız ad verilir; aksi halde biçim taramasında 7z'den önce kayıtlı "Split" işleyicisi adı
+     * ".001" görüp arşivi tek girdili (ve parçaları iki kez sayan) bölünmüş dosya olarak açar.
+     */
+    private val reportedName: String = firstPath,
 ) : IArchiveOpenCallback, IArchiveOpenVolumeCallback, ICryptoGetTextPassword, Closeable {
     @Volatile
     var passwordAsked = false
@@ -262,7 +268,7 @@ internal class OpenCallback(
     override fun setCompleted(files: Long?, bytes: Long?) {}
 
     override fun getProperty(propID: PropID?): Any? =
-        if (propID == PropID.NAME) firstPath else null
+        if (propID == PropID.NAME) reportedName else null
 
     override fun getStream(filename: String?): IInStream? {
         if (filename == null) return null

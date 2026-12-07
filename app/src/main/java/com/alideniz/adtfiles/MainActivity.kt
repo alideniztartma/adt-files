@@ -165,7 +165,7 @@ class MainActivity : ComponentActivity() {
                 if (uris.isEmpty()) return
                 state.scope.launch {
                     val paths = withContext(Dispatchers.IO) {
-                        uris.mapNotNull { u -> resolvePath(u) ?: copyToCache(u, "shared") }
+                        uris.mapNotNull { u -> resolvePath(u) ?: copyToShared(u) }
                     }
                     if (paths.isEmpty()) state.toast("Paylaşılan dosyalar okunamadı")
                     else state.dialog = AppDialog.Compress(paths)
@@ -216,4 +216,15 @@ class MainActivity : ComponentActivity() {
         input.use { ins -> FileOutputStream(out).use { ins.copyTo(it) } }
         out.absolutePath
     }.getOrNull()
+
+    /** Paylaşılan içeriği görünür bir klasöre kopyalar: İndirilenler/ADT Files/<zaman>/<ad>. */
+    private fun copyToShared(uri: Uri): String? = runCatching {
+        val base = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "ADT Files")
+        val dir = File(base, java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).format(java.util.Date()))
+        if (!dir.mkdirs() && !dir.isDirectory) return@runCatching null
+        val out = File(dir, displayName(uri))
+        val input = contentResolver.openInputStream(uri) ?: return@runCatching null
+        input.use { ins -> FileOutputStream(out).use { ins.copyTo(it) } }
+        out.absolutePath
+    }.getOrNull() ?: copyToCache(uri, "shared")
 }

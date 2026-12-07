@@ -52,11 +52,13 @@ internal object SevenZipBackend {
         if (!ArchiveEngine.nativeReady()) throw UnsupportedArchiveException("7-Zip yerel kütüphanesi yüklenemedi")
         val first = Volumes.firstVolume(path)
         val name = File(first).name
-        val cb = OpenCallback(first, password)
+        val numbered = Volumes.isNumberedPart(name)
+        // ".001" parçaları tek akışta birleştiriliyor: 7-Zip'e ".NNN" uzantısız ad bildir (bkz. OpenCallback.reportedName)
+        val cb = OpenCallback(first, password, if (numbered) first.substring(0, first.length - 4) else first)
         var stream: Closeable? = null
         try {
             val inStream: IInStream
-            if (Volumes.isNumberedPart(name)) {
+            if (numbered) {
                 val ms = MultiPartInStream(Volumes.numberedParts(first))
                 stream = ms
                 inStream = ms

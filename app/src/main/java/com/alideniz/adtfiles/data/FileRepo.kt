@@ -298,7 +298,13 @@ object FileRepo {
             if (sort.foldersFirst && a.isDir != b.isDir) return@Comparator if (a.isDir) -1 else 1
             val primary = when (sort.by) {
                 SortBy.NAME -> 0
-                SortBy.SIZE -> if (a.isDir && b.isDir) a.childCount.compareTo(b.childCount) else a.size.compareTo(b.size)
+                // Klasör (öğe sayısı) ile dosya (bayt) karşılaştırılamaz: önce grup, sonra değer — geçişli kalsın
+                // (aksi halde TimSort "Comparison method violates its general contract" fırlatabilir).
+                SortBy.SIZE -> when {
+                    a.isDir != b.isDir -> if (a.isDir) -1 else 1
+                    a.isDir -> a.childCount.compareTo(b.childCount)
+                    else -> a.size.compareTo(b.size)
+                }
                 SortBy.DATE -> a.modified.compareTo(b.modified)
                 SortBy.TYPE -> a.ext.compareTo(b.ext)
             }
