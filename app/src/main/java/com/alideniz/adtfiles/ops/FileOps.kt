@@ -1,5 +1,7 @@
 package com.alideniz.adtfiles.ops
 
+import com.alideniz.adtfiles.data.Saf
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -85,6 +87,10 @@ object FileOps {
         ctx: TaskContext,
         overwrite: OverwriteMode = OverwriteMode.ASK,
     ): Unit = withContext(Dispatchers.IO) {
+        if (Saf.isRestricted(destDir) || sources.any { Saf.isRestricted(it) }) {
+            Saf.copy(sources, destDir, move, ctx, overwrite)
+            return@withContext
+        }
         val dest = File(destDir)
         if (!dest.exists() && !dest.mkdirs()) throw IOException("Hedef klasör oluşturulamadı: $destDir")
         if (!dest.isDirectory) throw IOException("Hedef bir klasör değil: $destDir")
@@ -231,6 +237,12 @@ object FileOps {
     }
 
     suspend fun delete(paths: List<String>, ctx: TaskContext): Unit = withContext(Dispatchers.IO) {
+        if (paths.any { Saf.isRestricted(it) }) {
+            Saf.delete(paths.filter { Saf.isRestricted(it) }, ctx)
+            val rest = paths.filterNot { Saf.isRestricted(it) }
+            if (rest.isEmpty()) return@withContext
+            return@withContext delete(rest, ctx)
+        }
         ctx.progress(0, 0, "Hesaplanıyor…")
         var total = 0L
         for (p in paths) {
@@ -265,6 +277,7 @@ object FileOps {
     fun rename(path: String, newName: String): Result<String> {
         val name = newName.trim()
         validateName(name)?.let { return Result.failure(IOException(it)) }
+        if (Saf.isRestricted(path)) return Saf.rename(path, name)
         val src = File(path)
         if (!src.exists() && !isSymlink(src)) return Result.failure(IOException("Öğe bulunamadı"))
         if (src.name == name) return Result.success(src.absolutePath)
@@ -295,6 +308,7 @@ object FileOps {
     fun mkdir(parent: String, name: String): Result<String> {
         val n = name.trim()
         validateName(n)?.let { return Result.failure(IOException(it)) }
+        if (Saf.isRestricted(parent)) return Saf.mkdir(parent, n)
         val f = File(parent, n)
         if (f.exists()) return Result.failure(IOException("Bu adda bir öğe zaten var"))
         return if (f.mkdirs()) Result.success(f.absolutePath)
@@ -304,6 +318,7 @@ object FileOps {
     fun createFile(parent: String, name: String): Result<String> {
         val n = name.trim()
         validateName(n)?.let { return Result.failure(IOException(it)) }
+        if (Saf.isRestricted(parent)) return Saf.createFile(parent, n)
         val f = File(parent, n)
         if (f.exists()) return Result.failure(IOException("Bu adda bir öğe zaten var"))
         return try {

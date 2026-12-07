@@ -68,7 +68,9 @@ object Launcher {
     }
 
     fun uriFor(context: Context, path: String): Uri =
-        FileProvider.getUriForFile(context, "${context.packageName}.files", File(path))
+        if (com.alideniz.adtfiles.data.Saf.isRestricted(path))
+            com.alideniz.adtfiles.data.Saf.documentUri(path) ?: throw IllegalArgumentException("İzin yok: $path")
+        else FileProvider.getUriForFile(context, "${context.packageName}.files", File(path))
 
     private fun safeUri(context: Context, path: String): Uri? = try {
         uriFor(context, path)

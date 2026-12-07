@@ -43,6 +43,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var state: AppState
     private var hasAccess by mutableStateOf(true)
 
+    /** Android/data|obb için SAF klasör izni ("BU KLASÖRÜ KULLAN"). */
+    private var pendingSafPath: String? = null
+    private val safLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val want = pendingSafPath ?: return@registerForActivityResult
+            pendingSafPath = null
+            if (uri == null) return@registerForActivityResult
+            if (com.alideniz.adtfiles.data.Saf.onGranted(this, uri, want)) state.refresh()
+            else Toast.makeText(this, "Yanlış klasör seçildi. Açılan klasörde doğrudan “Bu klasörü kullan”a dokun.", Toast.LENGTH_LONG).show()
+        }
+
     private val notificationLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -59,6 +70,11 @@ class MainActivity : ComponentActivity() {
         val last = Prefs.lastDir.value
         val start = if (Prefs.rememberLastDir.value && File(last).isDirectory) last else Prefs.homeDir.value
         state = AppState(this, start)
+        state.safRequest = { p ->
+            pendingSafPath = p
+            runCatching { safLauncher.launch(com.alideniz.adtfiles.data.Saf.initialUri(p)) }
+                .onFailure { Toast.makeText(this, "Klasör seçici açılamadı", Toast.LENGTH_LONG).show() }
+        }
 
         requestNotificationPermission()
 

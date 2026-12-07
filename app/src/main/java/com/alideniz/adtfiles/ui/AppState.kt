@@ -183,8 +183,25 @@ class AppState(val activity: ComponentActivity, startDir: String) {
 
     fun openArchive(path: String) {
         drawerOpen = false
+        if (com.alideniz.adtfiles.data.Saf.isRestricted(path)) {
+            viaCache(path) { push(Screen.Archive(it, "")) }
+            return
+        }
         push(Screen.Archive(path, ""))
     }
+
+    /** Android/data|obb içindeki dosyayı önbelleğe alıp [then] ile aç. */
+    private fun viaCache(path: String, then: (String) -> Unit) {
+        scope.launch {
+            val p = runCatching { com.alideniz.adtfiles.data.Saf.materialize(path) }.getOrNull()
+            if (p == null) toast("Dosya okunamadı") else then(p)
+        }
+    }
+
+    /** Sistem klasör seçicisini açar ("BU KLASÖRÜ KULLAN"). MainActivity bağlar. */
+    var safRequest: ((String) -> Unit)? = null
+
+    fun requestSafAccess(grantPath: String) { safRequest?.invoke(grantPath) }
 
     fun openSettings() {
         drawerOpen = false
@@ -246,6 +263,12 @@ class AppState(val activity: ComponentActivity, startDir: String) {
     /** Dosyaya dokunma davranışı (ZArchiver UX'i). */
     fun openItem(item: FileItem, siblings: List<FileItem>? = null) {
         if (item.isDir) { goToDir(item.path); return }
+        if (com.alideniz.adtfiles.data.Saf.isRestricted(item.path) &&
+            item.kind in setOf(FileKind.IMAGE, FileKind.TEXT, FileKind.CODE, FileKind.ARCHIVE, FileKind.APK)
+        ) {
+            viaCache(item.path) { openExtracted(it) }
+            return
+        }
         val ext = item.ext.lowercase()
         when {
             ext in SPLIT_APK_EXTS -> sheet = AppSheet.SplitApk(item)

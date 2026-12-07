@@ -224,6 +224,7 @@ object FileRepo {
 
     suspend fun list(dir: String, showHidden: Boolean, sort: SortSpec, countChildren: Boolean): List<FileItem> =
         withContext(Dispatchers.IO) {
+            if (Saf.isRestricted(dir)) return@withContext sorted(Saf.list(dir, showHidden), sort)
             val d = File(dir)
             if (!d.exists()) throw FileNotFoundException("Klasör bulunamadı: $dir")
             if (!d.isDirectory) throw IOException("Bir klasör değil: $dir")

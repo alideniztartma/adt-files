@@ -77,15 +77,22 @@ fun BrowserScreen(state: AppState, dir: String) {
 
     var items by remember(dir) { mutableStateOf<List<FileItem>?>(null) }
     var error by remember(dir) { mutableStateOf<String?>(null) }
+    var grantPath by remember(dir) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(dir, showHidden, sort, showCount, tick) {
         try {
             val list = withContext(Dispatchers.IO) { FileRepo.list(dir, showHidden, sort, showCount) }
             items = list
             error = null
+            grantPath = null
             state.currentItems = list
         } catch (e: CancellationException) {
             throw e
+        } catch (e: com.alideniz.adtfiles.data.Saf.AccessRequired) {
+            grantPath = e.grantPath
+            error = null
+            items = emptyList()
+            state.currentItems = emptyList()
         } catch (e: SecurityException) {
             error = "Bu klasöre erişim izni yok."
             items = emptyList()
@@ -112,6 +119,13 @@ fun BrowserScreen(state: AppState, dir: String) {
             val list = items
             when {
                 list == null -> LoadingBlock()
+                grantPath != null -> MessageBlock(
+                    "Bu klasörü kullan",
+                    "Android, bu klasöre yalnızca senin iznin ile girmeye izin veriyor. " +
+                        "Açılan pencerede alttaki “BU KLASÖRÜ KULLAN” düğmesine, sonra “İZİN VER”e dokun.",
+                    icon = AdtIcons.Lock,
+                    action = "İzin ver", onAction = { grantPath?.let { state.requestSafAccess(it) } },
+                )
                 error != null -> MessageBlock(
                     "Açılamadı", error ?: "", icon = AdtIcons.Warning,
                     action = "Yenile", onAction = { state.refresh() },

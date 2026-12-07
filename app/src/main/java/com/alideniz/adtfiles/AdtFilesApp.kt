@@ -19,6 +19,7 @@ class AdtFilesApp : Application(), ImageLoaderFactory {
         super.onCreate()
         Prefs.init(this)
         FileRepo.init(this)
+        com.alideniz.adtfiles.data.Saf.init(this)
         runCatching { com.alideniz.adtfiles.archive.ArchiveEngine.init(this) }
         TaskManager.init(this)
     }
