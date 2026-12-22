@@ -238,7 +238,7 @@ internal object ZipBackend {
         Space.require(dir, original.length() * 2)
         fun renamed(name: String): String =
             mapPath(normEntryPath(name))?.let { if (name.endsWith("/")) "$it/" else it } ?: name
-        fun names(f: File): List<String> = ZipFile(f).use { z -> z.getFileHeaders().map { it.getFileName() } }
+        fun names(f: File): List<String> = ZipFile(f).use { z -> z.getFileHeaders().map { it.getFileName().orEmpty() } }
 
         val before = names(original)
         // Klasörün kendi girdisi varsa o yeter (zip4j altındakileri de taşır); yoksa dosyalar tek tek.
@@ -257,8 +257,10 @@ internal object ZipBackend {
                 }
             }
             ZipFile(copy).use { it.renameFiles(map) }
-            if (names(copy).sorted() != before.map { renamed(it) }.sorted()) {
-                throw IOException("Yeniden adlandırılamadı; arşiv olduğu gibi duruyor")
+            val got = names(copy).sorted()
+            val want = before.map { renamed(it) }.sorted()
+            if (got != want) {
+                throw IOException("Yeniden adlandırılamadı; arşiv olduğu gibi duruyor", IOException("beklenen $want, çıkan $got"))
             }
             ctx.ensureActive()
             CopyEngine.moveOver(copy, original)
