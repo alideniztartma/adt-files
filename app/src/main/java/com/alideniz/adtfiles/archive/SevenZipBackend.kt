@@ -288,6 +288,17 @@ internal object SevenZipBackend {
             }
         }
 
+        /**
+         * Yanlış şifreli ya da bozuk katı arşivde 7-Zip kimi girdiler için hiç sonuç bildirmeden "bitti"
+         * diyebiliyor. İstenip de sonucu gelmeyen her girdi başarısız sayılır; yoksa eksik çıkarma
+         * başarılı görünür ve "sonra arşivi sil" tek kopyayı silerdi.
+         */
+        fun failUnreported(indices: IntArray) {
+            val seen = okIndices.toHashSet()
+            failed.forEach { seen.add(it.first) }
+            for (i in indices) if (i !in seen) failed.add(i to ExtractOperationResult.DATAERROR)
+        }
+
         fun closeCurrent() {
             closeQuietly(currentOut)
             TempFiles.release(currentTmp)
@@ -347,6 +358,7 @@ internal object SevenZipBackend {
             }
             if (ctx.isCancelled) throw cancelled()
             cb.ioError?.let { throw it }
+            cb.failUnreported(indices)
             for (i in cb.okIndices) entries[i]?.let { done.add(it.path) }
             if (cb.failed.isNotEmpty()) {
                 val encFail = cb.failed.any { (i, r) -> entries[i]?.encrypted == true && looksLikeWrongPassword(r) }
@@ -372,14 +384,16 @@ internal object SevenZipBackend {
             if (files.any { it.encrypted } && password == null) throw PasswordRequiredException()
             val entries = files.associateBy { it.index }
             val cb = ExtractCb(emptyMap(), entries, password, ctx, true)
+            val indices = files.map { it.index }.sorted().toIntArray()
             try {
-                op.archive.extract(files.map { it.index }.sorted().toIntArray(), true, cb)
+                op.archive.extract(indices, true, cb)
             } catch (e: SevenZipException) {
                 if (ctx.isCancelled) throw cancelled()
                 if (cb.passwordNeeded) throw PasswordRequiredException()
                 return TestResult(false, cb.okIndices.size, listOf(e.message ?: "Test hatası"))
             }
             if (ctx.isCancelled) throw cancelled()
+            cb.failUnreported(indices)
             val encFail = cb.failed.any { (i, r) -> entries[i]?.encrypted == true && looksLikeWrongPassword(r) }
             if (encFail && cb.okIndices.none { i -> entries[i]?.let { it.encrypted && it.size > 0 } == true }) throw WrongPasswordException()
             val errors = cb.failed.map { (i, r) -> "${entries[i]?.path}: ${failText(r)}" }

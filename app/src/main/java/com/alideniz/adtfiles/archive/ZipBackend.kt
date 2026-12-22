@@ -1,6 +1,8 @@
 package com.alideniz.adtfiles.archive
 
+import com.alideniz.adtfiles.core.Space
 import com.alideniz.adtfiles.core.TempFiles
+import com.alideniz.adtfiles.ops.CopyEngine
 import com.alideniz.adtfiles.ops.TaskContext
 import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.exception.ZipException
@@ -222,6 +224,46 @@ internal object ZipBackend {
             return TestResult(errors.isEmpty(), files.size, errors)
         } finally {
             closeQuietly(zf)
+        }
+    }
+
+    /**
+     * Zip içinde yeniden adlandırma, zip4j ile. 7-Zip bunu "veri tanımlayıcılı" (akışla yazılmış) zip'lerde
+     * yapamaz; bu uygulamanın ve pek çok programın yazdığı zip'ler öyledir. Kopya üzerinde çalışır, sonuç
+     * tam beklenen adları taşımıyorsa asıl arşive dokunulmaz.
+     */
+    fun rename(path: String, mapPath: (String) -> String?, ctx: TaskContext) {
+        val original = File(path)
+        val dir = original.absoluteFile.parentFile ?: throw IOException("Geçersiz arşiv yolu")
+        Space.require(dir, original.length() * 2)
+        fun renamed(name: String): String =
+            mapPath(normEntryPath(name))?.let { if (name.endsWith("/")) "$it/" else it } ?: name
+        fun names(f: File): List<String> = ZipFile(f).use { z -> z.getFileHeaders().map { it.getFileName() } }
+
+        val before = names(original)
+        // Klasörün kendi girdisi varsa o yeter (zip4j altındakileri de taşır); yoksa dosyalar tek tek.
+        val moved = before.filter { renamed(it) != it }
+        val top = moved.minByOrNull { it.length }?.takeIf { d -> d.endsWith("/") && moved.all { it.startsWith(d) } }
+        val map = (if (top != null) listOf(top) else moved).associateWith { renamed(it) }
+        if (map.isEmpty()) return
+
+        val stage = TempFiles.createDir(dir)
+        try {
+            val copy = File(stage, original.name)
+            original.inputStream().use { i ->
+                copy.outputStream().use { o ->
+                    var n = 0L
+                    copyStream(i, o, ctx) { b -> n += b; ctx.progress(n, original.length(), original.name) }
+                }
+            }
+            ZipFile(copy).use { it.renameFiles(map) }
+            if (names(copy).sorted() != before.map { renamed(it) }.sorted()) {
+                throw IOException("Yeniden adlandırılamadı; arşiv olduğu gibi duruyor")
+            }
+            ctx.ensureActive()
+            CopyEngine.moveOver(copy, original)
+        } finally {
+            TempFiles.release(stage)
         }
     }
 

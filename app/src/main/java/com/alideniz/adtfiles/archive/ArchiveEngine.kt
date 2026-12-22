@@ -579,17 +579,20 @@ object ArchiveEngine {
                 }
                 when (val route = editRoute(archivePath)) {
                     is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
-                            checkClash(synthesizeDirs(raw).map { it.path })
-                            var any = false
-                            val plan = raw.map { e ->
-                                val np = mapPath(e.path)
-                                if (np != null) {
-                                    any = true
-                                    SevenZipBackend.Upd.Rename(e.index, np)
-                                } else SevenZipBackend.Upd.Keep(e.index)
+                        var planned = false
+                        try {
+                            SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                                checkClash(synthesizeDirs(raw).map { it.path })
+                                planned = true
+                                if (raw.none { mapPath(it.path) != null }) return@update null
+                                raw.map { e ->
+                                    val np = mapPath(e.path)
+                                    if (np != null) SevenZipBackend.Upd.Rename(e.index, np) else SevenZipBackend.Upd.Keep(e.index)
+                                }
                             }
-                            if (any) plan else null
+                        } catch (e: IOException) {
+                            if (!planned || !File(archivePath).name.endsWith(".zip", true)) throw e
+                            ZipBackend.rename(archivePath, mapPath, ctx)
                         }
                     }
                     is EditRoute.Tar -> {
