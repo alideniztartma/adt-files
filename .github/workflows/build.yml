@@ -30,10 +30,28 @@ jobs:
           java-version: 17
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Dal derlemeleri de önbellek yazsın: her seferinde Maven Central'dan inerse 429 (çok istek) yiyor.
+          cache-read-only: false
+
+      - name: Robolectric önbelleği
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-4.14.1-sdk34
+
+      - name: Bağımlılıkları indir (sunucu "çok istek" derse bekleyip yeniden dener)
+        run: |
+          chmod +x gradlew
+          for i in 1 2 3 4 5; do
+            if ./gradlew :app:compileDebugKotlin :app:compileDebugUnitTestKotlin 2>&1 | tee dep.log | tail -40; then break; fi
+            grep -qE "status code (429|5..)|timed out|Connection reset" dep.log || break
+            echo "Deneme $i olmadı, bekleniyor…"; sleep $((i * 45))
+          done
+        shell: bash
 
       - name: Testleri çalıştır
         run: |
-          chmod +x gradlew
           set -o pipefail
           ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee test.log
 
