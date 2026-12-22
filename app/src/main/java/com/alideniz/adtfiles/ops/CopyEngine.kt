@@ -29,6 +29,8 @@ internal class CopyEngine(
     internal open class Fs {
         open fun rename(from: File, to: File): Boolean = from.renameTo(to)
         open fun write(out: FileOutputStream, buf: ByteArray, len: Int) = out.write(buf, 0, len)
+        /** Veriyi gerçekten diske indirir; indiremezse [IOException]. */
+        open fun sync(out: FileOutputStream) = out.fd.sync()
     }
 
     private class Copied(val src: File, val length: Long, val modified: Long)
@@ -38,6 +40,8 @@ internal class CopyEngine(
     private var skipped = 0
     private var brokenLinks = 0
     private var keptSources = 0
+    /** Kopyası yazıldı ama diske indiği doğrulanamadı: kaynağı bilerek silinmeyenler. */
+    private var unsynced = 0
     private var sticky: ConflictDecision? = null
 
     /** Şu an işlenen üst düzey öğe için: yeni oluşturulanlar (geri alma) ve silinmeyi bekleyen kaynaklar. */
@@ -90,6 +94,7 @@ internal class CopyEngine(
         if (skipped > 0) ctx.note("$skipped öğe atlandı")
         if (brokenLinks > 0) ctx.note("$brokenLinks bağlantı (link) atlandı")
         if (keptSources > 0) ctx.note("$keptSources öğe kopyalandı ama kaynağı silinemedi")
+        if (unsynced > 0) ctx.note("$unsynced dosya kopyalandı ama diske işlendiği doğrulanamadı; kaynağı silinmedi")
     }
 
     private suspend fun one(src: File, dest: File, bytes: Long) {
@@ -250,6 +255,7 @@ internal class CopyEngine(
         val tmp = TempFiles.create(parent)
         try {
             var n = 0L
+            var synced = true
             FileInputStream(src).use { input ->
                 FileOutputStream(tmp).use { output ->
                     while (true) {
@@ -261,15 +267,16 @@ internal class CopyEngine(
                         advance(r.toLong(), src.name)
                     }
                     output.flush()
-                    // Kaynak silinecekse veri gerçekten diske inmiş olmalı (SD kart çıkarılabilir).
-                    if (move) runCatching { output.fd.sync() }
+                    // Kaynak silinecekse veri gerçekten diske inmiş olmalı (SD kart, USB). İnmediyse kopya
+                    // kalır ama kaynak silinmez: elde kesin sağlam tek hâl odur.
+                    if (move) synced = try { fs.sync(output); true } catch (_: IOException) { false }
                 }
             }
             if (n < length || tmp.length() != n) throw IOException("Kopya doğrulanamadı: ${src.name}")
             if (modified > 0) tmp.setLastModified(modified)
             if (!replace(tmp, target)) throw IOException("Hedef yazılamadı: ${target.absolutePath}")
             if (!existed) created.add(target)
-            if (move) copied.add(Copied(src, n, modified))
+            if (move) { if (synced) copied.add(Copied(src, n, modified)) else unsynced++ }
         } finally {
             TempFiles.release(tmp)
         }

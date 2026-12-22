@@ -28,7 +28,7 @@ class CopyEngineTest {
     private lateinit var dst: File
 
     /** Kaynak ile hedef ayrı birimlerdeymiş gibi: aralarında rename çalışmaz. */
-    private inner class CrossVolume(private val failAfter: Long = Long.MAX_VALUE) : CopyEngine.Fs() {
+    private open inner class CrossVolume(private val failAfter: Long = Long.MAX_VALUE) : CopyEngine.Fs() {
         private var written = 0L
         override fun rename(from: File, to: File): Boolean {
             fun vol(f: File) = if (f.path.startsWith(src.path)) 1 else 2
@@ -83,6 +83,26 @@ class CopyEngineTest {
         assertThrows(IOException::class.java) { run(true, "albüm", fs = CrossVolume(failAfter = 300_000)) }
         assertEquals("taşıma yarıda kaldı: kaynak eksiksiz olmalı", before, src.tree())
         assertEquals("hedefte artık olmamalı", emptyList<String>(), dst.names())
+    }
+
+    @Test fun diskeIslenemeyenKopyaninKaynagiSilinmez() {
+        src.put("k/sağlam.txt", "bir"); src.put("k/şüpheli.txt", "iki")
+        // SD kart fsync'e hata veriyor (yalnızca ikinci dosyada).
+        val fs = object : CrossVolume() {
+            private var bad = false
+            override fun write(out: FileOutputStream, buf: ByteArray, len: Int) {
+                bad = String(buf, 0, len) == "iki"
+                super.write(out, buf, len)
+            }
+            override fun sync(out: FileOutputStream) { if (bad) throw java.io.SyncFailedException("sync failed") else super.sync(out) }
+        }
+        val ctx = FakeCtx()
+        run(true, "k", ctx = ctx, fs = fs)
+        assertEquals("yalnızca doğrulanamayanın kaynağı kalır", listOf("k", "k/şüpheli.txt"), src.names())
+        assertEquals("iki", File(src, "k/şüpheli.txt").readText())
+        assertEquals("kopyalar durur", listOf("k", "k/sağlam.txt", "k/şüpheli.txt"), dst.names())
+        assertEquals("iki", File(dst, "k/şüpheli.txt").readText())
+        assertTrue(ctx.notes.toString(), ctx.notes.single().contains("1 dosya kopyalandı ama diske işlendiği doğrulanamadı"))
     }
 
     @Test fun iptalKaynagiKorur() {

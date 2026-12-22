@@ -87,6 +87,7 @@ jobs:
         run: |
           touch build.log test.log
           mkdir -p /tmp/cilog
+          cat app/hs_err_pid*.log 2>/dev/null | head -120 > /tmp/cilog/cokme.txt || true
           grep -hE "^e: |error:|FAILURE|What went wrong|Could not|FAILED" -A3 test.log build.log | head -400 > /tmp/cilog/errors.txt || true
           tail -200 test.log > /tmp/cilog/test-tail.txt
           tail -150 build.log > /tmp/cilog/tail.txt

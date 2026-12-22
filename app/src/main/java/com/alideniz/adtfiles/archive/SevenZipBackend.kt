@@ -479,10 +479,9 @@ internal object SevenZipBackend {
             } else {
                 val f = File(outPath)
                 val raf = RandomAccessFile(f, "rw")
+                stream = raf
                 raf.setLength(0)
-                val rs = RandomAccessFileOutStream(raf)
-                stream = rs
-                outStream = rs
+                outStream = RandomAccessFileOutStream(raf)
                 out.createArchive(outStream, items.size, cb)
             }
         } catch (e: SevenZipException) {
@@ -614,7 +613,7 @@ internal object SevenZipBackend {
                     throw IOException(rootMessage(e) ?: "Arşiv güncellenemedi", e)
                 } finally {
                     cb.closeAll()
-                    closeQuietly(os)
+                    closeQuietly(raf)
                 }
             }
             ctx.ensureActive()

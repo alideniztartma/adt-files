@@ -184,9 +184,21 @@ object ArchiveEngine {
         return when (val r = route(path, charset)) {
             is Route.Tar -> TarBackend.extract(first, r.kind, resolver, ctx, done)
             is Route.Zip4j -> ZipBackend.extract(first, password, charset, resolver, ctx, done)
-            is Route.Seven -> SevenZipBackend.extract(path, password, resolver, ctx, done, baseName(first))
+            is Route.Seven -> try {
+                SevenZipBackend.extract(path, password, resolver, ctx, done, baseName(first))
+            } catch (e: WrongPasswordException) {
+                if (!needsZip4jPassword(first, password)) throw e
+                ZipBackend.extract(first, password, charset, resolver, ctx, done)
+            }
         }
     }
+
+    /**
+     * 7-Zip, zip şifresini sistemin eski kod sayfasına çevirir: "şifre" gibi Türkçe harfli bir şifreyle
+     * bu uygulamanın kendi yazdığı zip bile "şifre yanlış" derdi. zip4j UTF-8 kullanır.
+     */
+    private fun needsZip4jPassword(path: String, password: String?): Boolean =
+        ext(path) in zipFamily && password != null && password.any { it.code >= 0x80 }
 
     /** Şifre döngüsü: PasswordRequired / WrongPassword → ctx.askPassword (null → iptal). */
     private suspend fun <T> passwordLoop(path: String, initial: String?, ctx: TaskContext, block: suspend (String?) -> T): T {
@@ -262,7 +274,12 @@ object ArchiveEngine {
             when (val r = route(archivePath, null)) {
                 is Route.Tar -> TarBackend.test(first, r.kind, ctx)
                 is Route.Zip4j -> ZipBackend.test(first, pw, null, ctx)
-                is Route.Seven -> SevenZipBackend.test(archivePath, pw, ctx, baseName(first))
+                is Route.Seven -> try {
+                    SevenZipBackend.test(archivePath, pw, ctx, baseName(first))
+                } catch (e: WrongPasswordException) {
+                    if (!needsZip4jPassword(first, pw)) throw e
+                    ZipBackend.test(first, pw, null, ctx)
+                }
             }
         }
     }

@@ -71,7 +71,12 @@ android {
                 // Ekran testleri PNG'leri app/build/shots altına yazar (yalnızca kayıt, karşılaştırma yok).
                 it.systemProperty("roborazzi.test.record", "true")
                 it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
-                it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+                // Robolectric'in ve 7-Zip'in yerel kitaplıkları aynı süreçte çakışıyor: her sınıf ayrı JVM'de.
+                it.setForkEvery(1)
+                it.testLogging {
+                    events("passed", "failed", "skipped", "standardOut")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
             }
         }
     }
