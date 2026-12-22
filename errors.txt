@@ -1,0 +1,17 @@
+ZipAndSevenZipTest > duzenle FAILED
+    java.io.IOException: Yeniden adlandırılamadı; arşiv olduğu gibi duruyor
+        at com.alideniz.adtfiles.archive.ZipBackend.rename(ZipBackend.kt:263)
+        at com.alideniz.adtfiles.archive.ArchiveEngine$renameEntry$2$1$1.invokeSuspend(ArchiveEngine.kt:595)
+--
+> Task :app:testDebugUnitTest FAILED
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1797974479214.json
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///home/runner/work/adt-files/adt-files/app/build/reports/tests/testDebugUnitTest/index.html
+
+--
+BUILD FAILED in 55s
+28 actionable tasks: 9 executed, 19 up-to-date
