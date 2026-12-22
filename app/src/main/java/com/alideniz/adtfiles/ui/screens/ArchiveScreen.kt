@@ -38,6 +38,7 @@ import com.alideniz.adtfiles.archive.ArchiveEntry
 import com.alideniz.adtfiles.archive.ArchiveInfo
 import com.alideniz.adtfiles.archive.PasswordRequiredException
 import com.alideniz.adtfiles.archive.WrongPasswordException
+import com.alideniz.adtfiles.core.NameKey
 import com.alideniz.adtfiles.data.FileKind
 import com.alideniz.adtfiles.data.FileRepo
 import com.alideniz.adtfiles.data.Prefs
@@ -94,6 +95,14 @@ private fun buildArchiveTree(entries: List<ArchiveEntry>): Map<String, List<Arch
 
 private fun archEntryName(e: ArchiveEntry): String = e.name.ifEmpty { archNorm(e.path).substringAfterLast('/') }
 
+/** Klasörler önce, adlar tarayıcıdaki gibi doğal sırada (2 < 10). */
+private fun archSorted(list: List<ArchiveEntry>): List<ArchiveEntry> {
+    val collator = NameKey.collator()
+    return list.map { it to NameKey.of(archEntryName(it), collator) }
+        .sortedWith(compareBy<Pair<ArchiveEntry, NameKey>> { !it.first.isDir }.thenBy { it.second })
+        .map { it.first }
+}
+
 /** Arşiv içi gezinme ekranı. */
 @Composable
 fun ArchiveScreen(state: AppState, path: String, innerDir: String) {
@@ -107,6 +116,7 @@ fun ArchiveScreen(state: AppState, path: String, innerDir: String) {
     var password by remember(path) { mutableStateOf<String?>(null) }
     var attempt by remember(path) { mutableIntStateOf(0) }
     var info by remember(path) { mutableStateOf<ArchiveInfo?>(null) }
+    var tree by remember(path) { mutableStateOf<Map<String, List<ArchiveEntry>>>(emptyMap()) }
     var error by remember(path) { mutableStateOf<String?>(null) }
     var loading by remember(path) { mutableStateOf(true) }
     var busy by remember(path) { mutableStateOf<String?>(null) }
@@ -134,7 +144,10 @@ fun ArchiveScreen(state: AppState, path: String, innerDir: String) {
     LaunchedEffect(path, password, attempt, tick, charset) {
         loading = true
         try {
-            info = ArchiveEngine.open(path, password, charset)
+            val opened = ArchiveEngine.open(path, password, charset)
+            // On binlerce girdili arşivde ağacı kurmak ana iş parçacığını dondururdu.
+            tree = withContext(Dispatchers.Default) { buildArchiveTree(opened.entries) }
+            info = opened
             error = null
         } catch (e: CancellationException) {
             throw e
@@ -151,10 +164,7 @@ fun ArchiveScreen(state: AppState, path: String, innerDir: String) {
     LaunchedEffect(innerDir) { selection = emptySet() }
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
 
-    val tree = remember(info) { info?.let { buildArchiveTree(it.entries) } ?: emptyMap() }
-    val children = remember(tree, innerDir) {
-        tree[innerDir].orEmpty().sortedWith(compareBy<ArchiveEntry>({ !it.isDir }, { archEntryName(it).lowercase() }))
-    }
+    val children = remember(tree, innerDir) { archSorted(tree[innerDir].orEmpty()) }
     val editable = info?.editable == true
 
     fun openEntry(e: ArchiveEntry) {

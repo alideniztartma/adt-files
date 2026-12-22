@@ -15,12 +15,15 @@ import com.alideniz.adtfiles.archive.ArchiveEntry
 import com.alideniz.adtfiles.archive.ArchiveInfo
 import com.alideniz.adtfiles.archive.CompressOptions
 import com.alideniz.adtfiles.archive.ExtractOptions
+import com.alideniz.adtfiles.core.StorageReport
 import com.alideniz.adtfiles.data.Clipboard
 import com.alideniz.adtfiles.data.FileItem
 import com.alideniz.adtfiles.data.FileKind
 import com.alideniz.adtfiles.data.FileRepo
+import com.alideniz.adtfiles.data.FolderInfo
 import com.alideniz.adtfiles.data.Prefs
 import com.alideniz.adtfiles.data.StorageVolumeInfo
+import com.alideniz.adtfiles.data.TrashStore
 import com.alideniz.adtfiles.ops.FileOps
 import com.alideniz.adtfiles.ops.Launcher
 import com.alideniz.adtfiles.ops.TaskKind
@@ -44,6 +47,10 @@ sealed interface Screen {
     data class Editor(val path: String) : Screen
     data class Image(val paths: List<String>, val index: Int) : Screen
     data object Settings : Screen
+    data object Trash : Screen
+    data object Recent : Screen
+    /** Depolama analizi. */
+    data class Analysis(val root: String) : Screen
 }
 
 /** Yığın girdisi: [id] ekranın kimliği (geçiş animasyonu bunu anahtar alır). */
@@ -62,7 +69,15 @@ sealed interface AppDialog {
         val onConfirm: (String) -> Unit,
     ) : AppDialog
 
-    data class Confirm(val title: String, val message: String, val confirm: String, val onConfirm: () -> Unit) : AppDialog
+    data class Confirm(
+        val title: String,
+        val message: String,
+        val confirm: String,
+        /** Soldaki ikinci seçenek (ör. "Kalıcı sil"). */
+        val extra: String? = null,
+        val onExtra: (() -> Unit)? = null,
+        val onConfirm: () -> Unit,
+    ) : AppDialog
     data class FolderPick(val title: String, val startDir: String, val onPick: (String) -> Unit) : AppDialog
     data class Compress(val sources: List<String>) : AppDialog
     data class Extract(val archivePath: String, val entries: List<String>?, val stripPrefix: String, val password: String?) : AppDialog
@@ -126,6 +141,9 @@ class AppState(val activity: ComponentActivity, startDir: String) {
     /** Tarayıcıda o an listelenen öğeler (tümünü seç / görsel kardeşleri için). */
     var currentItems by mutableStateOf<List<FileItem>>(emptyList())
 
+    /** Son depolama analizi: klasöre girip dönünce yeniden taranmasın. */
+    var analysis by mutableStateOf<Pair<String, StorageReport<FileKind>>?>(null)
+
     /** Klasör başına kaydırma konumu: (ilk görünen indeks, kayma). */
     val scrollMemory = HashMap<String, Pair<Int, Int>>()
 
@@ -153,6 +171,10 @@ class AppState(val activity: ComponentActivity, startDir: String) {
         stack[stack.lastIndex] = stack.last().copy(screen = screen)
     }
 
+    /** Son klasör değişimi: 1 içeri, -1 yukarı, 0 ilk açılış (geçiş yönü için). */
+    var lastDirMove = 0
+        private set
+
     /** Tarayıcıda [path] klasörüne git (üstteki diğer ekranları kapatır). */
     fun goToDir(path: String) {
         drawerOpen = false
@@ -165,6 +187,7 @@ class AppState(val activity: ComponentActivity, startDir: String) {
         val t = stack.last().screen
         if (t is Screen.Browser && t.dir == path) return
         selection = emptySet()
+        lastDirMove = if (t is Screen.Browser && t.dir.startsWith(path.trimEnd('/') + "/")) -1 else 1
         replaceTop(Screen.Browser(path))
         Prefs.pushRecent(path)
         Prefs.setLastDir(path)
@@ -173,7 +196,8 @@ class AppState(val activity: ComponentActivity, startDir: String) {
     /** Üst klasör listelenebiliyorsa onu döndürür. */
     fun upTarget(dir: String): String? {
         val parent = FileRepo.parentOf(dir) ?: return null
-        return if (runCatching { File(parent).list() != null }.getOrDefault(false)) parent else null
+        // Yalnızca izin sorulur; içeriği listelemek kalabalık klasörde geri tuşunu takıyordu.
+        return if (File(parent).canRead()) parent else null
     }
 
     fun setArchiveDir(innerDir: String) {
@@ -209,6 +233,35 @@ class AppState(val activity: ComponentActivity, startDir: String) {
     }
 
     fun openSearch(root: String) = push(Screen.Search(root))
+
+    /** Çekmeceden açılan ekranlar: üst üste yığılmasın diye aynı tür ekran bir kez durur. */
+    fun openTool(screen: Screen) {
+        drawerOpen = false
+        if (stack.last().screen == screen) return
+        push(screen)
+    }
+
+    // ================================================================ süreç ölümü
+
+    /** Uygulama arka planda öldürülürse kaldığı yerden açılsın diye gezinme durumu. */
+    fun saveNav(): String = NavCodec.encode(stack.map { it.screen }, selection, clipboard)
+
+    fun restoreNav(saved: String) {
+        val n = NavCodec.decode(saved) ?: return
+        val screens = n.screens.filter { sc ->
+            when (sc) {
+                is Screen.Archive -> File(sc.path).exists()
+                is Screen.Editor -> File(sc.path).exists()
+                is Screen.Image -> File(sc.paths.getOrElse(sc.index) { "" }).exists()
+                else -> true
+            }
+        }
+        if (screens.firstOrNull() !is Screen.Browser) return
+        stack.clear()
+        screens.forEach { stack.add(NavEntry(nextId++, it)) }
+        selection = if (stack.last().screen is Screen.Browser) n.selection else emptySet()
+        clipboard = n.clipboard
+    }
 
     /** Geri tuşu: çekmece → seçim → üst klasör / arşiv içi üst klasör → yığın → çift basışla çıkış. */
     fun onBack() {
@@ -316,6 +369,7 @@ class AppState(val activity: ComponentActivity, startDir: String) {
     }
 
     fun onTaskFinished(t: TaskState) {
+        FolderInfo.invalidateSizes()
         refreshTick++
         finishedNote = t
         if (t.kind == TaskKind.EXTRACT && t.status == TaskStatus.DONE && Prefs.openAfterExtract.value) {
@@ -359,23 +413,79 @@ class AppState(val activity: ComponentActivity, startDir: String) {
         dialog = AppDialog.FolderPick(if (move) "Taşı…" else "Kopyala…", browserDir) { dest -> startCopy(paths, dest, move) }
     }
 
+    /** Siler: çöp kutusu açıksa oraya taşır, değilse (ya da konumun çöpü yoksa) kalıcı siler. */
     fun delete(paths: List<String>) {
         if (paths.isEmpty()) return
-        val run = {
-            selection = emptySet()
-            TaskManager.start(TaskKind.DELETE, countLabel(paths) + " siliniyor") {
-                FileOps.delete(paths, this)
-                null
+        scope.launch {
+            val toTrash = withContext(Dispatchers.IO) { TrashStore.covers(paths) }
+            if (!toTrash) {
+                if (Prefs.confirmDelete.value || Prefs.useTrash.value) deleteForever(paths) else startDelete(paths)
+                return@launch
             }
-            Unit
-        }
-        if (Prefs.confirmDelete.value) {
+            if (!Prefs.confirmDelete.value) {
+                startTrash(paths)
+                return@launch
+            }
+            val days = Prefs.trashDays.value
             dialog = AppDialog.Confirm(
                 "Silinsin mi?",
-                countLabel(paths) + " kalıcı olarak silinecek. Bu işlem geri alınamaz.",
+                countLabel(paths) + " çöp kutusuna taşınacak." +
+                    if (days > 0) " $days gün içinde geri alabilirsin." else " İstediğin zaman geri alabilirsin.",
                 "Sil",
-            ) { run() }
-        } else run()
+                extra = "Kalıcı sil",
+                onExtra = { deleteForever(paths) },
+            ) { startTrash(paths) }
+        }
+    }
+
+    private fun startTrash(paths: List<String>) {
+        selection = emptySet()
+        TaskManager.start(TaskKind.TRASH, countLabel(paths) + " siliniyor") {
+            FileOps.trash(paths, this)
+            null
+        }
+    }
+
+    private fun startDelete(paths: List<String>) {
+        selection = emptySet()
+        TaskManager.start(TaskKind.DELETE, countLabel(paths) + " siliniyor") {
+            FileOps.delete(paths, this)
+            null
+        }
+    }
+
+    /** Çöpe uğramadan siler; geri dönüşü yoktur, her zaman sorar. */
+    fun deleteForever(paths: List<String>) {
+        if (paths.isEmpty()) return
+        dialog = AppDialog.Confirm(
+            "Kalıcı silinsin mi?",
+            countLabel(paths) + " kalıcı olarak silinecek. Bu işlem geri alınamaz.",
+            "Kalıcı sil",
+        ) { startDelete(paths) }
+    }
+
+    /** Çöpe taşınanları eski yerlerine koyar ("Geri al" ve çöp ekranı). */
+    fun restore(keys: List<String>) {
+        if (keys.isEmpty()) return
+        TaskManager.start(TaskKind.RESTORE, "${keys.size} öğe geri yükleniyor") {
+            val where = FileOps.restore(keys, this)
+            if (keys.size > 1) note("${keys.size} öğe geri yüklendi")
+            where
+        }
+    }
+
+    fun removeFromTrash(keys: List<String>, all: Boolean = false) {
+        if (keys.isEmpty()) return
+        dialog = AppDialog.Confirm(
+            if (all) "Çöp kutusu boşaltılsın mı?" else "Kalıcı silinsin mi?",
+            "${keys.size} öğe kalıcı olarak silinecek. Bu işlem geri alınamaz.",
+            if (all) "Boşalt" else "Kalıcı sil",
+        ) {
+            TaskManager.start(TaskKind.DELETE, if (all) "Çöp kutusu boşaltılıyor" else "${keys.size} öğe siliniyor") {
+                FileOps.emptyTrash(keys, this)
+                null
+            }
+        }
     }
 
     fun rename(path: String) {

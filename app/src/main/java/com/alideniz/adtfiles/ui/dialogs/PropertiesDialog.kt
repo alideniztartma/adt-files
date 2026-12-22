@@ -372,9 +372,9 @@ private fun ColumnScope.PropChecksums(path: String) {
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             when {
                 matchAlg != null -> {
-                    AdtIcon(AdtIcons.Check, null, tint = c.accent, size = 20.dp)
+                    AdtIcon(AdtIcons.Check, null, tint = c.accentText, size = 20.dp)
                     Spacer(Modifier.width(8.dp))
-                    Txt("Eşleşiyor ($matchAlg)", AdtTheme.type.bodyStrong, color = c.accent)
+                    Txt("Eşleşiyor ($matchAlg)", AdtTheme.type.bodyStrong, color = c.accentText)
                 }
                 guess == null -> Txt("Tanınmayan uzunlukta hash", AdtTheme.type.caption, color = c.muted)
                 busy[guess] == true || sums[guess] == null -> Txt("$guess hesaplanıyor…", AdtTheme.type.caption, color = c.muted)
@@ -392,10 +392,11 @@ private fun ColumnScope.PropChecksums(path: String) {
 private fun ColumnScope.PropMulti(paths: List<String>) {
     val c = AdtTheme.colors
     var stats by remember { mutableStateOf<Triple<Int, Int, Long>?>(null) }
-    val topDirs = remember(paths) { paths.count { File(it).isDirectory } }
+    var topDirs by remember { mutableStateOf(0) }
     val parents = remember(paths) { paths.mapNotNull { File(it).parent }.distinct() }
 
     LaunchedEffect(paths) {
+        topDirs = 0
         stats = withContext(Dispatchers.IO) {
             var files = 0
             var dirs = 0
@@ -404,6 +405,7 @@ private fun ColumnScope.PropMulti(paths: List<String>) {
                 if (!isActive) break
                 val f = File(p)
                 if (f.isDirectory) {
+                    topDirs++
                     val s = FileRepo.dirStats(p) { !isActive }
                     dirs += 1 + s.dirs
                     files += s.files
@@ -488,6 +490,6 @@ private fun PropRow(label: String, value: String, hint: String? = null, onClick:
     ) {
         Txt(label.uppercase(), AdtTheme.type.label, color = c.muted, maxLines = 1)
         Txt(value, AdtTheme.type.body)
-        if (hint != null) Txt(hint, AdtTheme.type.caption, color = if (onClick != null) c.accent else c.faint)
+        if (hint != null) Txt(hint, AdtTheme.type.caption, color = if (onClick != null) c.accentText else c.faint)
     }
 }

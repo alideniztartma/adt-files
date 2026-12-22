@@ -33,6 +33,7 @@ import com.alideniz.adtfiles.ops.TaskState
 import com.alideniz.adtfiles.ops.TaskStatus
 import com.alideniz.adtfiles.ui.components.AdtDialog
 import com.alideniz.adtfiles.ui.components.AdtSheet
+import com.alideniz.adtfiles.ui.components.ConfirmDialog
 import com.alideniz.adtfiles.ui.components.DialogButtons
 import com.alideniz.adtfiles.ui.components.IconBtn
 import com.alideniz.adtfiles.ui.components.IconTile
@@ -66,6 +67,8 @@ private fun tdKindIcon(kind: TaskKind): ImageVector = when (kind) {
     TaskKind.CHECKSUM -> AdtIcons.Hash
     TaskKind.INSTALL -> AdtIcons.Install
     TaskKind.SEARCH -> AdtIcons.Search
+    TaskKind.TRASH -> AdtIcons.Trash
+    TaskKind.RESTORE -> AdtIcons.History
     TaskKind.OTHER -> AdtIcons.Tasks
 }
 
@@ -80,7 +83,7 @@ private fun tdDuration(sec: Long): String {
 /** "x / y · %z · hız · kalan" satırı. */
 private fun tdStats(t: TaskState, now: Long): String {
     val parts = mutableListOf<String>()
-    val countsOnly = t.kind == TaskKind.DELETE
+    val countsOnly = t.kind == TaskKind.DELETE || t.kind == TaskKind.TRASH || t.kind == TaskKind.RESTORE
     fun fmt(n: Long) = if (countsOnly) n.toString() else FileRepo.formatSize(n)
     if (t.total > 0) {
         parts += "${fmt(t.done)} / ${fmt(t.total)}"
@@ -145,6 +148,13 @@ fun TaskDialogs(onOpenPath: (String) -> Unit) {
         when (val q = asking.question) {
             is TaskQuestion.Conflict -> key(asking.id, q) { TdConflictDialog(asking, q) }
             is TaskQuestion.Password -> key(asking.id, q) { TdPasswordDialog(asking, q) }
+            is TaskQuestion.Confirm -> key(asking.id, q) {
+                ConfirmDialog(
+                    q.title, q.message, q.confirm,
+                    onDismiss = { TaskManager.answer(asking.id, TaskAnswer.Confirm(false)) },
+                    onConfirm = { TaskManager.answer(asking.id, TaskAnswer.Confirm(true)) },
+                )
+            }
             null -> Unit
         }
     } else if (candidate != null && readyId == candidate.id) {
@@ -212,7 +222,7 @@ private fun TdConflictDialog(task: TaskState, q: TaskQuestion.Conflict) {
         dismissOnOutside = false,
         buttons = {
             Column(Modifier.fillMaxWidth()) {
-                MenuRow(AdtIcons.Refresh, "Üzerine yaz", { answer(ConflictAction.OVERWRITE) }, tint = c.accent)
+                MenuRow(AdtIcons.Refresh, "Üzerine yaz", { answer(ConflictAction.OVERWRITE) }, tint = c.accentText)
                 MenuRow(AdtIcons.ChevronRight, "Atla", { answer(ConflictAction.SKIP) })
                 MenuRow(AdtIcons.Rename, "Yeniden adlandır", { answer(ConflictAction.RENAME) }, detail = "ad (1)")
                 MenuRow(AdtIcons.Close, "İptal", { answer(ConflictAction.CANCEL) }, tint = c.muted)
@@ -248,7 +258,7 @@ private fun TdPasswordDialog(task: TaskState, q: TaskQuestion.Password) {
         Txt(q.archiveName, AdtTheme.type.bodyStrong, maxLines = 2)
         Spacer(Modifier.height(4.dp))
         if (q.wrongBefore) {
-            Txt("Şifre yanlış, tekrar dene.", AdtTheme.type.bodyStrong, color = c.accent)
+            Txt("Şifre yanlış, tekrar dene.", AdtTheme.type.bodyStrong, color = c.accentText)
         } else {
             Txt("Bu arşiv şifreli. Devam etmek için şifreyi yazın.", AdtTheme.type.body, color = c.muted)
         }
@@ -350,7 +360,7 @@ private fun TdTaskRow(t: TaskState, onShow: () -> Unit, onOpen: (String) -> Unit
             runningNow -> TextBtn("İptal", { TaskManager.cancel(t.id) }, color = c.muted)
             else -> {
                 val p = t.resultPath
-                if (t.status == TaskStatus.DONE && p != null) TextBtn("Aç", { onOpen(p) }, color = c.accent)
+                if (t.status == TaskStatus.DONE && p != null) TextBtn("Aç", { onOpen(p) }, color = c.accentText)
                 IconBtn(AdtIcons.Close, "Listeden kaldır", { TaskManager.dismiss(t.id) }, tint = c.muted, size = 40.dp, iconSize = 18.dp)
             }
         }

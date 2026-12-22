@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -44,17 +45,47 @@ data class AdtColors(
     val accent: Color,
     val onAccent: Color,
     val isDark: Boolean,
-)
+) {
+    /** Kâğıt üzerinde yazı olarak vurgu rengi: ton korunur, okunacak kadar koyulaşır/açılır. */
+    val accentText: Color = readable(accent, paper)
+    /** Mürekkep zeminli şeritlerde (yapıştır, "bitti") vurgu yazısı. */
+    val accentOnInk: Color = readable(accent, ink)
+}
+
+/** WCAG karşıtlık oranı. */
+fun contrast(a: Color, b: Color): Float {
+    val la = a.luminance() + 0.05f
+    val lb = b.luminance() + 0.05f
+    return if (la > lb) la / lb else lb / la
+}
+
+/** [c]'yi [bg] üzerinde en az 4,5:1 olana dek siyaha ya da beyaza yaklaştırır. */
+private fun readable(c: Color, bg: Color): Color {
+    val toward = if (bg.luminance() > 0.18f) Color.Black else Color.White
+    var i = 0
+    while (i < 20) {
+        val x = lerp(c, toward, i / 20f)
+        if (contrast(x, bg) >= 4.5f) return x
+        i++
+    }
+    return toward
+}
+
+/** Vurgu zemini üzerindeki yazı: kırık beyaz yeterince okunmuyorsa mürekkep. */
+private fun onAccentOf(accent: Color): Color {
+    val paper = Color(0xFFF4F2EE)
+    return if (contrast(paper, accent) >= 3f) paper else Color(0xFF111111)
+}
 
 fun lightAdtColors(accent: Color = AdtGreen) = AdtColors(
     paper = Color(0xFFF4F2EE),
     surface = Color(0xFFEAE7E1),
     ink = Color(0xFF111111),
     muted = Color(0xFF555555),
-    faint = Color(0xFF8A877F),
+    faint = Color(0xFF706D66),
     line = Color(0xFFD6D2CA),
     accent = accent,
-    onAccent = if (accent.luminance() > 0.42f) Color(0xFF111111) else Color(0xFFF4F2EE),
+    onAccent = onAccentOf(accent),
     isDark = false,
 )
 
@@ -63,10 +94,10 @@ fun darkAdtColors(accent: Color = AdtGreen, pureBlack: Boolean = false) = AdtCol
     surface = if (pureBlack) Color(0xFF121212) else Color(0xFF1B1B1B),
     ink = Color(0xFFF4F2EE),
     muted = Color(0xFFA6A39C),
-    faint = Color(0xFF6E6C67),
+    faint = Color(0xFF8B8881),
     line = Color(0xFF2C2C2C),
     accent = accent,
-    onAccent = if (accent.luminance() > 0.42f) Color(0xFF111111) else Color(0xFFF4F2EE),
+    onAccent = onAccentOf(accent),
     isDark = true,
 )
 

@@ -1,5 +1,6 @@
 package com.alideniz.adtfiles.ui.screens
 
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -26,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -56,6 +58,10 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.alideniz.adtfiles.ops.CopyEngine
 import com.alideniz.adtfiles.ui.components.AdtDialog
 import com.alideniz.adtfiles.ui.components.AdtSheet
 import com.alideniz.adtfiles.ui.components.DialogButtons
@@ -78,7 +84,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
@@ -168,6 +173,15 @@ private fun teFirstMatchAtOrAfter(matches: List<Int>, from: Int): Int {
     return lo
 }
 
+private fun teAllCrlf(s: String): Boolean {
+    var any = false
+    for (i in s.indices) if (s[i] == '\n') {
+        if (i == 0 || s[i - 1] != '\r') return false
+        any = true
+    }
+    return any
+}
+
 private fun teLoad(path: String): TeLoaded {
     val f = File(path)
     val truncated = f.length() > TE_MAX_BYTES
@@ -214,7 +228,9 @@ private fun teLoad(path: String): TeLoaded {
             decoded
         }
     }
-    val crlf = raw.contains("\r\n")
+    // Karışık satır sonlarında (\n ve \r\n bir arada) dokunulmamış satırlar değişmesin: yalnızca tümü
+    // CRLF ise düzenlerken \n'e çevrilip kaydederken geri konur.
+    val crlf = teAllCrlf(raw)
     val text = if (crlf) raw.replace("\r\n", "\n") else raw
     val starts = teLineStarts(text)
     var maxLen = 0
@@ -257,13 +273,43 @@ private fun teLoad(path: String): TeLoaded {
     )
 }
 
-private fun teSave(path: String, text: String, l: TeLoaded) {
+/**
+ * Atomik kaydeder: disk dolar ya da uygulama kapanırsa eski metin bozulmadan durur. Dosyanın
+ * kodlamasında karşılığı olmayan karakter (ör. ISO-8859-9 dosyaya emoji) "?" olarak kaybolmasın diye
+ * o durumda UTF-8'e geçilir. Dönen değer kullanılan kodlamadır.
+ */
+private fun teSave(path: String, text: String, l: TeLoaded): Charset {
     val out = if (l.crlf) text.replace("\n", "\r\n") else text
-    val bytes = out.toByteArray(l.charset)
-    FileOutputStream(File(path), false).use {
-        if (l.bom.isNotEmpty()) it.write(l.bom)
+    val charset = if (l.charset.newEncoder().canEncode(out)) l.charset else StandardCharsets.UTF_8
+    val bytes = out.toByteArray(charset)
+    CopyEngine.writeAtomically(File(path)) {
+        if (l.bom.isNotEmpty() && charset == l.charset) it.write(l.bom)
         it.write(bytes)
     }
+    return charset
+}
+
+/** Kaydedilmemiş metnin taslağı: uygulama arka planda öldürülürse yazılanlar kaybolmasın. */
+private class TeDraft(context: Context, path: String) {
+    private val source = File(path)
+    private val dir = File(context.filesDir, "taslaklar")
+    private val file = File(dir, Integer.toHexString(path.hashCode()) + "-" + source.name.length + ".txt")
+    /** Taslak yalnızca dosya o zamandan beri değişmediyse geçerlidir. */
+    private fun stamp() = "${source.path}|${source.length()}|${source.lastModified()}"
+
+    fun save(text: String) = runCatching {
+        dir.mkdirs()
+        file.writeText(stamp() + "\n" + text)
+    }
+
+    fun load(): String? = runCatching {
+        if (!file.exists()) return null
+        val all = file.readText()
+        val cut = all.indexOf('\n')
+        if (cut > 0 && all.substring(0, cut) == stamp()) all.substring(cut + 1) else { file.delete(); null }
+    }.getOrNull()
+
+    fun clear() { file.delete() }
 }
 
 @Composable
@@ -295,12 +341,30 @@ fun TextEditorScreen(path: String, onBack: () -> Unit) {
     val listState = rememberLazyListState()
     val searchFocus = remember { FocusRequester() }
     val measurer = rememberTextMeasurer()
+    val draft = remember(path) { TeDraft(context.applicationContext, path) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, draft) {
+        val watcher = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_STOP && dirty) {
+                val text = value.text
+                // Ekran durduktan sonra da tamamlansın diye arayüz kapsamına bağlı değil.
+                Thread { draft.save(text) }.start()
+            }
+        }
+        lifecycle.addObserver(watcher)
+        onDispose { lifecycle.removeObserver(watcher) }
+    }
 
     LaunchedEffect(path) {
         try {
             val l = withContext(Dispatchers.IO) { teLoad(path) }
             loaded = l
-            value = TextFieldValue(l.text)
+            val kept = if (l.writable) withContext(Dispatchers.IO) { draft.load() } else null
+            value = TextFieldValue(kept ?: l.text)
+            if (kept != null && kept != l.text) {
+                dirty = true
+                Toast.makeText(context, "Kaydedilmemiş değişikliklerin geri getirildi", Toast.LENGTH_LONG).show()
+            }
             if (l.maxLineLength > TE_MAX_NOWRAP_LINE) wrap = true
         } catch (e: CancellationException) {
             throw e
@@ -374,7 +438,9 @@ fun TextEditorScreen(path: String, onBack: () -> Unit) {
             saving = false
             if (r.isSuccess) {
                 if (value.text == text) dirty = false
-                Toast.makeText(context, "Kaydedildi", Toast.LENGTH_SHORT).show()
+                draft.clear()
+                val switched = r.getOrNull() != cur.charset
+                Toast.makeText(context, if (switched) "Kaydedildi (UTF-8'e çevrildi)" else "Kaydedildi", Toast.LENGTH_SHORT).show()
                 after?.invoke()
             } else {
                 Toast.makeText(context, "Kaydedilemedi: ${r.exceptionOrNull()?.message ?: "hata"}", Toast.LENGTH_LONG).show()
@@ -422,7 +488,7 @@ fun TextEditorScreen(path: String, onBack: () -> Unit) {
                     searchOpen = !searchOpen
                 })
                 if (!readOnly) {
-                    IconBtn(AdtIcons.Check, "Kaydet", { save() }, enabled = dirty && !saving, tint = if (dirty) c.accent else c.ink)
+                    IconBtn(AdtIcons.Check, "Kaydet", { save() }, enabled = dirty && !saving, tint = if (dirty) c.accentText else c.ink)
                 }
                 IconBtn(AdtIcons.More, "Diğer", { showMenu = true })
             }
@@ -653,7 +719,7 @@ fun TextEditorScreen(path: String, onBack: () -> Unit) {
                     dismiss = "Vazgeç",
                     onDismiss = { showExit = false },
                     extra = "At",
-                    onExtra = { showExit = false; onBack() },
+                    onExtra = { showExit = false; dirty = false; draft.clear(); onBack() },
                 )
             },
         ) {

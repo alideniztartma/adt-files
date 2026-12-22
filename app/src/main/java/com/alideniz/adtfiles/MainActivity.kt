@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.alideniz.adtfiles.archive.ArchiveEngine
+import com.alideniz.adtfiles.core.SafePath
+import com.alideniz.adtfiles.data.FileRepo
 import com.alideniz.adtfiles.data.Prefs
 import com.alideniz.adtfiles.ops.FileOps
 import com.alideniz.adtfiles.ui.AppDialog
@@ -40,6 +42,11 @@ import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : ComponentActivity() {
+    private companion object {
+        const val KEY_NAV = "nav"
+        const val KEY_SAF = "saf"
+    }
+
     private lateinit var state: AppState
     private var hasAccess by mutableStateOf(true)
 
@@ -76,7 +83,10 @@ class MainActivity : ComponentActivity() {
                 .onFailure { Toast.makeText(this, "Klasör seçici açılamadı", Toast.LENGTH_LONG).show() }
         }
 
-        requestNotificationPermission()
+        savedInstanceState?.getString(KEY_NAV)?.let { state.restoreNav(it) }
+        pendingSafPath = savedInstanceState?.getString(KEY_SAF)
+
+        if (savedInstanceState == null) requestNotificationPermission()
 
         setContent {
             val themeMode by Prefs.themeMode.collectAsState()
@@ -114,6 +124,12 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIntent(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::state.isInitialized) outState.putString(KEY_NAV, state.saveNav())
+        outState.putString(KEY_SAF, pendingSafPath)
+    }
+
     override fun onResume() {
         super.onResume()
         onAccessMaybeChanged()
@@ -132,7 +148,8 @@ class MainActivity : ComponentActivity() {
 
     private fun onAccessMaybeChanged() {
         val now = FileOps.hasAllFilesAccess(this)
-        if (now && !hasAccess && ::state.isInitialized) state.refresh()
+        // Başka uygulamada eklenen/silinen dosyalar dönünce listede görünsün.
+        if (now && ::state.isInitialized) state.refresh()
         hasAccess = now
     }
 
@@ -181,7 +198,8 @@ class MainActivity : ComponentActivity() {
                 if (uris.isEmpty()) return
                 state.scope.launch {
                     val paths = withContext(Dispatchers.IO) {
-                        uris.mapNotNull { u -> resolvePath(u) ?: copyToShared(u) }
+                        val dir = lazy { sharedDir() }
+                        uris.mapNotNull { u -> resolvePath(u) ?: copyInto(u, dir.value) }
                     }
                     if (paths.isEmpty()) state.toast("Paylaşılan dosyalar okunamadı")
                     else state.dialog = AppDialog.Compress(paths)
@@ -225,22 +243,25 @@ class MainActivity : ComponentActivity() {
     }
 
     /** İçeriği önbelleğe kopyalar (cacheDir/<klasör>/<zaman>/<ad>). */
-    private fun copyToCache(uri: Uri, folder: String): String? = runCatching {
-        val dir = File(cacheDir, "$folder/${System.currentTimeMillis()}").apply { mkdirs() }
-        val out = File(dir, displayName(uri))
-        val input = contentResolver.openInputStream(uri) ?: return@runCatching null
-        input.use { ins -> FileOutputStream(out).use { ins.copyTo(it) } }
-        out.absolutePath
-    }.getOrNull()
+    private fun copyToCache(uri: Uri, folder: String): String? =
+        copyInto(uri, File(cacheDir, "$folder/${System.currentTimeMillis()}").apply { mkdirs() })
 
-    /** Paylaşılan içeriği görünür bir klasöre kopyalar: İndirilenler/ADT Files/<zaman>/<ad>. */
-    private fun copyToShared(uri: Uri): String? = runCatching {
+    /** Paylaşılanlar için görünür klasör: İndirilenler/ADT Files/<zaman> (olmazsa önbellek). */
+    private fun sharedDir(): File {
         val base = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "ADT Files")
         val dir = File(base, java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).format(java.util.Date()))
-        if (!dir.mkdirs() && !dir.isDirectory) return@runCatching null
-        val out = File(dir, displayName(uri))
-        val input = contentResolver.openInputStream(uri) ?: return@runCatching null
-        input.use { ins -> FileOutputStream(out).use { ins.copyTo(it) } }
-        out.absolutePath
-    }.getOrNull() ?: copyToCache(uri, "shared")
+        return if (dir.mkdirs() || dir.isDirectory) dir else File(cacheDir, "shared/${System.currentTimeMillis()}").apply { mkdirs() }
+    }
+
+    /** Aynı adla gelen ikinci dosya ilkini ezmez ("foto (1).jpg"); yarım kopya bırakılmaz. */
+    private fun copyInto(uri: Uri, dir: File): String? {
+        val out = File(dir, FileRepo.uniqueName(dir.path, SafePath.sanitizeName(displayName(uri))))
+        val ok = runCatching {
+            val input = contentResolver.openInputStream(uri) ?: return@runCatching false
+            input.use { ins -> FileOutputStream(out).use { ins.copyTo(it) } }
+            true
+        }.getOrDefault(false)
+        if (!ok) out.delete()
+        return if (ok) out.absolutePath else null
+    }
 }

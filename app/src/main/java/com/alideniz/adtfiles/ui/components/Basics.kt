@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +43,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +89,9 @@ fun Modifier.press(
     label: String? = null,
     onLongClick: (() -> Unit)? = null,
     interactionSource: MutableInteractionSource? = null,
+    /** Ekran okuyucu: seçili / açık-kapalı durumu. */
+    selected: Boolean? = null,
+    toggled: Boolean? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
     val own = remember { MutableInteractionSource() }
@@ -105,6 +113,10 @@ fun Modifier.press(
     )
     this
         .graphicsLayer { scaleX = scale; scaleY = scale }
+        .semantics {
+            if (selected != null) this.selected = selected
+            if (toggled != null) this.toggleableState = ToggleableState(toggled)
+        }
         .combinedClickable(
             interactionSource = source,
             indication = null,
@@ -131,7 +143,7 @@ fun IconBtn(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tint: Color = AdtTheme.colors.ink,
-    size: Dp = 44.dp,
+    size: Dp = 48.dp,
     iconSize: Dp = 24.dp,
     enabled: Boolean = true,
 ) {
@@ -165,12 +177,12 @@ fun Btn(
     val shape = AdtTheme.shape
     Row(
         modifier = modifier
-            .height(height)
+            .heightIn(min = height)
             .clip(shape)
             .background(bg)
             .then(if (style == BtnStyle.OUTLINE) Modifier.border(1.dp, c.ink, shape) else Modifier)
             .press(label = text, onClick = onClick)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 18.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -190,12 +202,12 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifie
     val fg by animateColorAsState(if (selected) c.paper else c.ink, tween(180), label = "chipFg")
     Box(
         modifier = modifier
-            .height(36.dp)
+            .heightIn(min = 40.dp)
             .clip(shape)
             .background(bg)
             .border(1.dp, if (selected) c.ink else c.line, shape)
-            .press(role = Role.Tab, label = text, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .press(role = Role.RadioButton, selected = selected, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Txt(text, AdtTheme.type.caption, color = fg, maxLines = 1)

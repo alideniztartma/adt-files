@@ -200,7 +200,7 @@ fun CompressDialog(
             AdtIcon(AdtIcons.Folder, null, tint = c.accent, size = 20.dp)
             Spacer(Modifier.width(10.dp))
             Txt(destDir, AdtTheme.type.body, modifier = Modifier.weight(1f), maxLines = 2)
-            TextBtn("Değiştir", { showPicker = true }, color = c.accent)
+            TextBtn("Değiştir", { showPicker = true }, color = c.accentText)
         }
 
         FieldLabel("Biçim")

@@ -1,5 +1,8 @@
 package com.alideniz.adtfiles.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,12 +38,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.alideniz.adtfiles.archive.ArchiveEngine
 import com.alideniz.adtfiles.data.FileItem
 import com.alideniz.adtfiles.data.FileKind
 import com.alideniz.adtfiles.data.FileRepo
 import com.alideniz.adtfiles.data.Prefs
+import com.alideniz.adtfiles.data.SortBy
 import com.alideniz.adtfiles.ui.AppSheet
 import com.alideniz.adtfiles.ui.AppState
 import com.alideniz.adtfiles.ui.components.BarAction
@@ -60,8 +65,6 @@ import com.alideniz.adtfiles.ui.icons.AdtIcon
 import com.alideniz.adtfiles.ui.icons.AdtIcons
 import com.alideniz.adtfiles.ui.theme.AdtTheme
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Ana dosya tarayıcısı (ZArchiver UX'i, ADT Minimal görünümü). */
@@ -73,15 +76,19 @@ fun BrowserScreen(state: AppState, dir: String) {
     val viewMode by Prefs.viewMode.collectAsState()
     val showThumbs by Prefs.showThumbnails.collectAsState()
     val showCount by Prefs.showFolderCount.collectAsState()
+    val showSize by Prefs.showFolderSize.collectAsState()
     val tick = state.refreshTick
 
     var items by remember(dir) { mutableStateOf<List<FileItem>?>(null) }
     var error by remember(dir) { mutableStateOf<String?>(null) }
     var grantPath by remember(dir) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(dir, showHidden, sort, showCount, tick) {
+    // Öğe sayıları listeyi bekletmez (görünen satırlar kendi sayısını ister); yalnızca boyuta göre
+    // sıralamada klasörler sayıya göre dizildiği için baştan gerekir.
+    val countFirst = sort.by == SortBy.SIZE
+    LaunchedEffect(dir, showHidden, sort, tick) {
         try {
-            val list = withContext(Dispatchers.IO) { FileRepo.list(dir, showHidden, sort, showCount) }
+            val list = FileRepo.list(dir, showHidden, sort, countFirst)
             items = list
             error = null
             grantPath = null
@@ -117,26 +124,28 @@ fun BrowserScreen(state: AppState, dir: String) {
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val list = items
-            when {
-                list == null -> LoadingBlock()
-                grantPath != null -> MessageBlock(
-                    "Bu klasörü kullan",
-                    "Android, bu klasöre yalnızca senin iznin ile girmeye izin veriyor. " +
-                        "Açılan pencerede alttaki “BU KLASÖRÜ KULLAN” düğmesine, sonra “İZİN VER”e dokun.",
-                    icon = AdtIcons.Lock,
-                    action = "İzin ver", onAction = { grantPath?.let { state.requestSafAccess(it) } },
-                )
-                error != null -> MessageBlock(
-                    "Açılamadı", error ?: "", icon = AdtIcons.Warning,
-                    action = "Yenile", onAction = { state.refresh() },
-                )
-                list.isEmpty() -> MessageBlock(
-                    "Klasör boş",
-                    if (showHidden) "Burada hiç dosya yok." else "Burada dosya yok. Gizli dosyalar gizleniyor olabilir.",
-                    icon = AdtIcons.FolderOpen,
-                )
-                viewMode == "grid" -> BrowserGrid(state, dir, list, showThumbs, listBottom)
-                else -> BrowserList(state, dir, list, showThumbs, showCount, listBottom)
+            FolderEnter(state, dir, ready = list != null) {
+                when {
+                    list == null -> LoadingBlock()
+                    grantPath != null -> MessageBlock(
+                        "Bu klasörü kullan",
+                        "Android, bu klasöre yalnızca senin iznin ile girmeye izin veriyor. " +
+                            "Açılan pencerede alttaki “BU KLASÖRÜ KULLAN” düğmesine, sonra “İZİN VER”e dokun.",
+                        icon = AdtIcons.Lock,
+                        action = "İzin ver", onAction = { grantPath?.let { state.requestSafAccess(it) } },
+                    )
+                    error != null -> MessageBlock(
+                        "Açılamadı", error ?: "", icon = AdtIcons.Warning,
+                        action = "Yenile", onAction = { state.refresh() },
+                    )
+                    list.isEmpty() -> MessageBlock(
+                        "Klasör boş",
+                        if (showHidden) "Burada hiç dosya yok." else "Burada dosya yok. Gizli dosyalar gizleniyor olabilir.",
+                        icon = AdtIcons.FolderOpen,
+                    )
+                    viewMode == "grid" -> BrowserGrid(state, dir, list, showThumbs, listBottom)
+                    else -> BrowserList(state, dir, list, showThumbs, showCount, showSize, listBottom)
+                }
             }
 
             if (!selectionMode) {
@@ -158,6 +167,23 @@ fun BrowserScreen(state: AppState, dir: String) {
         if (selectionMode) BrowserSelectionBar(state)
         else if (clip != null) BrowserPasteBar(state, dir, clip.paths.size, clip.cut)
     }
+}
+
+/** Klasöre girerken içerik hafifçe yana kayarak belirir: içeri sağdan, yukarı soldan. */
+@Composable
+private fun FolderEnter(state: AppState, dir: String, ready: Boolean, content: @Composable () -> Unit) {
+    val reduce = AdtTheme.reduceMotion
+    val deeper = remember(dir) { state.lastDirMove >= 0 }
+    val moved = remember(dir) { state.lastDirMove != 0 }
+    val t = remember(dir) { Animatable(if (reduce || !moved) 1f else 0f) }
+    LaunchedEffect(dir, ready) { if (ready && t.value < 1f) t.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) }
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            val left = 1f - t.value
+            alpha = if (ready) t.value else 1f
+            translationX = left * 28.dp.toPx() * (if (deeper) 1f else -1f)
+        },
+    ) { content() }
 }
 
 @Composable
@@ -213,7 +239,7 @@ private fun BrowserSelectionHeader(state: AppState, count: Int) {
             IconBtn(AdtIcons.Swap, "Seçimi tersine çevir", { state.invertSelection() })
         }
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.Bottom) {
-            Txt("$count", AdtTheme.type.headline, color = c.accent)
+            Txt("$count", AdtTheme.type.headline, color = c.accentText)
             Spacer(Modifier.width(8.dp))
             Txt("seçili", AdtTheme.type.headline)
         }
@@ -228,6 +254,7 @@ private fun BrowserList(
     list: List<FileItem>,
     showThumbs: Boolean,
     showCount: Boolean,
+    showSize: Boolean,
     bottom: androidx.compose.ui.unit.Dp,
 ) {
     val listState = remember(dir) {
@@ -239,6 +266,7 @@ private fun BrowserList(
     }
     val selection = state.selection
     val selectionMode = selection.isNotEmpty()
+    val reduce = AdtTheme.reduceMotion
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -251,6 +279,8 @@ private fun BrowserList(
                 selectionMode = selectionMode,
                 showThumb = showThumbs,
                 showCount = showCount,
+                showFolderSize = showSize,
+                modifier = if (reduce) Modifier else Modifier.animateItem(fadeInSpec = null, placementSpec = tween(220), fadeOutSpec = tween(140)),
                 onClick = {
                     if (state.selection.isNotEmpty()) state.toggleSelect(item.path) else state.openItem(item, list)
                 },
@@ -311,11 +341,11 @@ private fun BrowserGrid(
 private fun BrowserSelectionBar(state: AppState) {
     val c = AdtTheme.colors
     val paths = state.selection.toList()
-    val archives = remember(paths) {
-        paths.filter { p ->
-            val f = File(p)
-            f.isFile && ArchiveEngine.isArchive(p) && FileRepo.kindOf(f.name, false) != FileKind.APK
-        }
+    // Listede zaten bilinen türler kullanılır: 10.000 seçili dosyada diske tek tek sormak arayüzü dondururdu.
+    val items = state.currentItems
+    val archives = remember(state.selection, items) {
+        val sel = state.selection
+        items.filter { !it.isDir && it.kind != FileKind.APK && it.path in sel && ArchiveEngine.isArchive(it.path) }.map { it.path }
     }
     Column(Modifier.fillMaxWidth().background(c.paper).navigationBarsPadding()) {
         Line()

@@ -48,6 +48,7 @@ import com.alideniz.adtfiles.ops.TaskManager
 import com.alideniz.adtfiles.ops.TaskStatus
 import com.alideniz.adtfiles.ui.AppDialog
 import com.alideniz.adtfiles.ui.AppState
+import com.alideniz.adtfiles.ui.Screen
 import com.alideniz.adtfiles.ui.components.Line
 import com.alideniz.adtfiles.ui.components.Txt
 import com.alideniz.adtfiles.ui.components.press
@@ -155,10 +156,18 @@ private fun HomeDrawerPanel(state: AppState) {
                     }
                 }
 
+                DrawerLabel("Araçlar")
+                DrawerRow(AdtIcons.History, "Son dosyalar", selected = false, onClick = { state.openTool(Screen.Recent) })
+                DrawerRow(AdtIcons.Stats, "Depolama analizi", selected = false, onClick = {
+                    val root = state.volumes.firstOrNull { current == it.path || current.startsWith(it.path.trimEnd('/') + "/") }?.path
+                    state.openTool(Screen.Analysis(root ?: Prefs.defaultHome()))
+                })
+                DrawerRow(AdtIcons.Trash, "Çöp kutusu", selected = false, onClick = { state.openTool(Screen.Trash) })
+
                 if (recent.isNotEmpty()) {
                     DrawerLabel("Son klasörler", action = "Temizle", onAction = { Prefs.clearRecent() })
                     recent.take(6).forEach { p ->
-                        DrawerRow(AdtIcons.History, File(p).name.ifEmpty { p }, detail = p, selected = false, onClick = { go(p) })
+                        DrawerRow(AdtIcons.Folder, File(p).name.ifEmpty { p }, detail = p, selected = false, onClick = { go(p) })
                     }
                 }
 
@@ -199,7 +208,7 @@ private fun DrawerLabel(text: String, action: String? = null, onAction: (() -> U
         Txt(text.uppercase(), AdtTheme.type.label, color = c.muted, modifier = Modifier.weight(1f))
         if (action != null && onAction != null) {
             Txt(
-                action.uppercase(), AdtTheme.type.label, color = c.accent,
+                action.uppercase(), AdtTheme.type.label, color = c.accentText,
                 modifier = Modifier.press(label = action, onClick = onAction).padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
@@ -225,7 +234,7 @@ private fun DrawerRow(
     ) {
         Box(Modifier.width(4.dp).height(28.dp).background(if (selected) c.accent else Color.Transparent))
         Spacer(Modifier.width(16.dp))
-        AdtIcon(icon, null, tint = if (selected) c.accent else c.ink, size = 22.dp)
+        AdtIcon(icon, null, tint = if (selected) c.accentText else c.ink, size = 22.dp)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Txt(label, AdtTheme.type.bodyStrong, maxLines = 1)
@@ -254,7 +263,7 @@ private fun DrawerVolumeRow(v: StorageVolumeInfo, selected: Boolean, onClick: ()
     ) {
         Box(Modifier.width(4.dp).height(40.dp).background(if (selected) c.accent else Color.Transparent))
         Spacer(Modifier.width(16.dp))
-        AdtIcon(icon, null, tint = if (selected) c.accent else c.ink, size = 22.dp)
+        AdtIcon(icon, null, tint = if (selected) c.accentText else c.ink, size = 22.dp)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Txt(v.label, AdtTheme.type.bodyStrong, maxLines = 1)

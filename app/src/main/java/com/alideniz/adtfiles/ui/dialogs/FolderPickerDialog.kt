@@ -1,5 +1,10 @@
 package com.alideniz.adtfiles.ui.dialogs
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
+import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -87,6 +92,7 @@ fun FolderPickerDialog(title: String, startDir: String, onDismiss: () -> Unit, o
     var volumes by remember { mutableStateOf<List<StorageVolumeInfo>>(emptyList()) }
     var showNew by remember { mutableStateOf(false) }
     val crumbScroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         volumes = try {
@@ -122,6 +128,7 @@ fun FolderPickerDialog(title: String, startDir: String, onDismiss: () -> Unit, o
     AdtDialog(
         title = title,
         onDismiss = onDismiss,
+        scroll = false,
         buttons = {
             DialogButtons(
                 confirm = "Burayı seç",
@@ -169,18 +176,21 @@ fun FolderPickerDialog(title: String, startDir: String, onDismiss: () -> Unit, o
         }
         Line()
 
-        Column(Modifier.fillMaxWidth().heightIn(min = 280.dp)) {
+        // Binlerce alt klasörlü yerlerde de akıcı: yalnızca görünen satırlar çizilir.
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 280.dp, max = 420.dp)) {
             if (parent != null) {
-                FpFolderRow("..", AdtIcons.Up) { dir = parent }
+                item(key = "..") { FpFolderRow("Üst klasör", AdtIcons.Up) { dir = parent } }
             }
             val list = folders
             when {
-                list == null -> LoadingBlock()
-                error != null -> Txt(error ?: "", AdtTheme.type.body, color = c.muted, modifier = Modifier.padding(vertical = 24.dp))
-                list.isEmpty() -> Txt("Alt klasör yok", AdtTheme.type.body, color = c.muted, modifier = Modifier.padding(vertical = 24.dp))
-                else -> list.forEach { item ->
-                    FpFolderRow(item.name, AdtIcons.Folder) { dir = item.path }
+                list == null -> item(key = "yukleniyor") { LoadingBlock() }
+                error != null -> item(key = "hata") {
+                    Txt(error ?: "", AdtTheme.type.body, color = c.muted, modifier = Modifier.padding(vertical = 24.dp))
                 }
+                list.isEmpty() -> item(key = "bos") {
+                    Txt("Alt klasör yok", AdtTheme.type.body, color = c.muted, modifier = Modifier.padding(vertical = 24.dp))
+                }
+                else -> items(list, key = { it.path }) { item -> FpFolderRow(item.name, AdtIcons.Folder) { dir = item.path } }
             }
         }
     }
@@ -194,9 +204,12 @@ fun FolderPickerDialog(title: String, startDir: String, onDismiss: () -> Unit, o
             onDismiss = { showNew = false },
             onConfirm = { name ->
                 showNew = false
-                FileOps.mkdir(dir, name)
-                    .onSuccess { dir = it; reload++ }
-                    .onFailure { error = it.message ?: "Klasör oluşturulamadı"; reload++ }
+                val where = dir
+                scope.launch {
+                    withContext(Dispatchers.IO) { FileOps.mkdir(where, name) }
+                        .onSuccess { dir = it; reload++ }
+                        .onFailure { Toast.makeText(context, it.message ?: "Klasör oluşturulamadı", Toast.LENGTH_LONG).show() }
+                }
             },
         )
     }

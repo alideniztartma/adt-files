@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -66,6 +67,8 @@ fun AdtDialog(
     modifier: Modifier = Modifier,
     dismissOnOutside: Boolean = true,
     buttons: (@Composable () -> Unit)? = null,
+    /** false: içerik kendi kaydırmasını yapar (uzun listeler için LazyColumn). */
+    scroll: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = AdtTheme.colors
@@ -92,7 +95,7 @@ fun AdtDialog(
                 Column(
                     Modifier
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
+                        .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                         .padding(horizontal = 20.dp),
                     content = content,
                 )
@@ -233,7 +236,8 @@ fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subt
     Row(
         modifier
             .fillMaxWidth()
-            .press(role = androidx.compose.ui.semantics.Role.Switch, label = title, onClick = { onChange(!checked) })
+            .heightIn(min = 48.dp)
+            .press(role = androidx.compose.ui.semantics.Role.Switch, toggled = checked, onClick = { onChange(!checked) })
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -242,7 +246,7 @@ fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subt
             if (subtitle != null) Txt(subtitle, AdtTheme.type.caption, color = c.muted)
         }
         Spacer(Modifier.width(12.dp))
-        Toggle(checked, onChange)
+        Toggle(checked, onChange, Modifier.clearAndSetSemantics {}) // satırın kendisi zaten anahtar
     }
 }
 
@@ -311,8 +315,13 @@ fun ConfirmDialog(
     confirm: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    extra: String? = null,
+    onExtra: (() -> Unit)? = null,
 ) {
-    AdtDialog(title = title, onDismiss = onDismiss, buttons = { DialogButtons(confirm, onConfirm, onDismiss = onDismiss) }) {
+    AdtDialog(
+        title = title, onDismiss = onDismiss,
+        buttons = { DialogButtons(confirm, onConfirm, onDismiss = onDismiss, extra = extra, onExtra = onExtra) },
+    ) {
         Txt(message, AdtTheme.type.body, color = AdtTheme.colors.muted)
     }
 }
@@ -368,7 +377,7 @@ fun TopBar(
     val c = AdtTheme.colors
     Column(modifier.fillMaxWidth().background(c.paper).statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 6.dp),
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (onBack != null) IconBtn(backIcon, "Geri", onBack) else Spacer(Modifier.width(14.dp))
@@ -378,6 +387,46 @@ fun TopBar(
             }
             actions()
         }
+        Line()
+    }
+}
+
+/**
+ * Araç ekranlarının (Çöp kutusu, Son dosyalar, Depolama) üst bölümü: tarayıcının başlığıyla aynı düzen.
+ */
+@Composable
+fun ScreenHeader(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    backIcon: ImageVector = com.alideniz.adtfiles.ui.icons.AdtIcons.Back,
+    backLabel: String = "Geri",
+    side: String? = null,
+    caption: String? = null,
+    titleColor: Color = AdtTheme.colors.ink,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
+) {
+    val c = AdtTheme.colors
+    Column(modifier.fillMaxWidth().background(c.paper).statusBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconBtn(backIcon, backLabel, onBack)
+            Spacer(Modifier.weight(1f))
+            actions()
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.Bottom) {
+            Txt(title, AdtTheme.type.headline, color = titleColor, maxLines = 1, modifier = Modifier.weight(1f))
+            if (side != null) {
+                Spacer(Modifier.width(10.dp))
+                Txt(side, AdtTheme.type.caption, color = c.muted, maxLines = 1, modifier = Modifier.padding(bottom = 3.dp))
+            }
+        }
+        if (caption != null) {
+            Txt(caption, AdtTheme.type.caption, color = c.muted, maxLines = 2, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp))
+        }
+        Spacer(Modifier.height(12.dp))
         Line()
     }
 }

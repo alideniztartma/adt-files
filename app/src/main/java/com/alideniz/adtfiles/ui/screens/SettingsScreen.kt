@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.alideniz.adtfiles.BuildConfig
 import com.alideniz.adtfiles.archive.ArchiveEngine
@@ -115,6 +117,9 @@ fun SettingsScreen(onBack: () -> Unit) {
     val folderCount by Prefs.showFolderCount.collectAsState()
     val binaryUnits by Prefs.binaryUnits.collectAsState()
     val confirmDelete by Prefs.confirmDelete.collectAsState()
+    val folderSize by Prefs.showFolderSize.collectAsState()
+    val useTrash by Prefs.useTrash.collectAsState()
+    val trashDays by Prefs.trashDays.collectAsState()
     val homeDir by Prefs.homeDir.collectAsState()
     val rememberLast by Prefs.rememberLastDir.collectAsState()
     val recent by Prefs.recentDirs.collectAsState()
@@ -180,6 +185,13 @@ fun SettingsScreen(onBack: () -> Unit) {
             ToggleRow("Klasör öğe sayısı", folderCount, { Prefs.setShowFolderCount(it) })
             ToggleRow("1024 tabanlı birimler", binaryUnits, { Prefs.setBinaryUnits(it) }, subtitle = "Kapalıysa 1000 tabanlı (kB, MB)")
             ToggleRow("Silmeden önce sor", confirmDelete, { Prefs.setConfirmDelete(it) })
+            ToggleRow("Klasör boyutları", folderSize, { Prefs.setShowFolderSize(it) }, subtitle = "Liste görünümünde klasörlerin toplam boyutu")
+            ToggleRow("Çöp kutusu", useTrash, { Prefs.setUseTrash(it) }, subtitle = "Silinenler geri alınabilsin; kapalıysa hemen kalıcı silinir")
+            if (useTrash) {
+                FieldLabel("Çöp ne zaman boşalsın")
+                ChoiceChips(listOf(7 to "7 gün", 30 to "30 gün", 90 to "90 gün", 0 to "Elle"), trashDays, { Prefs.setTrashDays(it) })
+                Spacer(Modifier.height(6.dp))
+            }
             StNavRow("Açılış klasörü", homeDir) { showHomePicker = true }
             ToggleRow("Son klasörü hatırla", rememberLast, { Prefs.setRememberLastDir(it) }, subtitle = "Uygulama son açık klasörden başlar")
             StNavRow(
@@ -308,16 +320,17 @@ private fun StAccentPalette(selected: Int, onSelect: (Int) -> Unit) {
             val isSel = argb == selected
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(AdtTheme.shape)
                     .background(color)
                     .then(if (isSel) Modifier.border(2.dp, c.ink, AdtTheme.shape) else Modifier)
-                    .press(role = Role.RadioButton, label = name, onClick = { onSelect(argb) }),
+                    .semantics { contentDescription = name }
+                    .press(role = Role.RadioButton, selected = isSel, onClick = { onSelect(argb) }),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isSel) {
                     AdtIcon(
-                        AdtIcons.Check, name,
+                        AdtIcons.Check, null,
                         tint = if (color.luminance() > 0.42f) Color(0xFF111111) else Color(0xFFF4F2EE),
                         size = 22.dp,
                     )

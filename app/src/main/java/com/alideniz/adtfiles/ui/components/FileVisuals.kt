@@ -10,21 +10,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -36,6 +40,7 @@ import coil.request.ImageRequest
 import com.alideniz.adtfiles.data.FileItem
 import com.alideniz.adtfiles.data.FileKind
 import com.alideniz.adtfiles.data.FileRepo
+import com.alideniz.adtfiles.data.FolderInfo
 import com.alideniz.adtfiles.ui.icons.AdtIcon
 import com.alideniz.adtfiles.ui.icons.AdtIcons
 import com.alideniz.adtfiles.ui.theme.AdtTheme
@@ -67,16 +72,29 @@ fun fileKindIcon(kind: FileKind): ImageVector = when (kind) {
 fun fileKindHasThumb(kind: FileKind): Boolean =
     kind == FileKind.IMAGE || kind == FileKind.VIDEO || kind == FileKind.APK
 
-/** Satırın alt yazısı: dosyada "boyut · tarih", klasörde "N öğe · tarih". */
-fun fileItemSubtitle(item: FileItem, showCount: Boolean): String {
-    val date = if (item.modified > 0) FileRepo.formatDate(item.modified) else ""
-    return if (item.isDir) {
-        val count = if (showCount && item.childCount >= 0) "${item.childCount} öğe" else "Klasör"
-        if (date.isEmpty()) count else "$count · $date"
-    } else {
-        val size = FileRepo.formatSize(item.size)
-        if (date.isEmpty()) size else "$size · $date"
+/** Satırın alt yazısı: dosyada "boyut · tarih", klasörde "N öğe · boyut · tarih". */
+fun fileItemSubtitle(item: FileItem, showCount: Boolean, count: Int = item.childCount, dirBytes: Long = -1L): String {
+    val date = if (item.modified > 0) FileRepo.formatDate(item.modified) else null
+    val parts = if (item.isDir) {
+        listOfNotNull(
+            if (showCount && count >= 0) "$count öğe" else "Klasör",
+            if (dirBytes >= 0) FileRepo.formatSize(dirBytes) else null,
+            date,
+        )
+    } else listOfNotNull(FileRepo.formatSize(item.size), date)
+    return parts.joinToString(" · ")
+}
+
+/** Görünen klasör satırının öğe sayısı ve (istenirse) boyutu; listeleme bunları beklemez. */
+@Composable
+private fun folderSubtitle(item: FileItem, showCount: Boolean, showSize: Boolean): String {
+    val count by produceState(FolderInfo.cachedCount(item), item.path, item.modified, showCount) {
+        if (showCount) value = FolderInfo.cachedCount(item).takeIf { it >= 0 } ?: FolderInfo.count(item)
     }
+    val bytes by produceState(if (showSize) FolderInfo.cachedSize(item) else -1L, item.path, FolderInfo.version, showSize) {
+        value = if (showSize) FolderInfo.size(item) else -1L
+    }
+    return fileItemSubtitle(item, showCount, count, bytes)
 }
 
 /** Türün kare rozeti: arşiv mürekkep zeminli, diğerleri yüzey zeminli; bilinmeyen türde uzantı yazılır. */
@@ -173,16 +191,22 @@ fun FileListRowFrame(
     leading: @Composable () -> Unit,
 ) {
     val c = AdtTheme.colors
+    val accent = c.accent
     Row(
         modifier
             .fillMaxWidth()
-            .height(68.dp)
+            // Büyük yazıda satır uzar; sabit yükseklik alt yazıyı kesiyordu.
+            .heightIn(min = 68.dp)
             .background(if (selected) c.tint(0.10f) else Color.Transparent)
-            .press(role = null, label = title, onLongClick = onLongClick, onClick = onClick),
+            .drawBehind { if (selected) drawRect(accent, size = Size(4.dp.toPx(), size.height)) }
+            .press(
+                role = null, selected = if (selectionMode) selected else null,
+                onLongClick = onLongClick, onClick = onClick,
+            )
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(4.dp).fillMaxHeight().background(if (selected) c.accent else Color.Transparent))
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(16.dp))
         leading()
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -223,10 +247,11 @@ fun FileRow(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     trailing: (@Composable () -> Unit)? = null,
+    showFolderSize: Boolean = false,
 ) {
     FileListRowFrame(
         title = item.name,
-        subtitle = subtitle ?: fileItemSubtitle(item, showCount),
+        subtitle = subtitle ?: if (item.isDir) folderSubtitle(item, showCount, showFolderSize) else fileItemSubtitle(item, showCount),
         selected = selected,
         selectionMode = selectionMode,
         onClick = onClick,
@@ -258,7 +283,10 @@ fun FileGridCell(
             .clip(shape)
             .background(if (selected) c.tint(0.12f) else Color.Transparent)
             .border(2.dp, if (selected) c.accent else Color.Transparent, shape)
-            .press(role = null, label = item.name, onLongClick = onLongClick, onClick = onClick)
+            .press(
+                role = null, selected = if (selectionMode) selected else null,
+                onLongClick = onLongClick, onClick = onClick,
+            )
             .padding(6.dp),
     ) {
         Box(
@@ -310,8 +338,8 @@ fun PathCrumbs(
                 color = if (last) c.ink else c.muted,
                 maxLines = 1,
                 modifier = Modifier
-                    .press(role = null, label = label, onLongClick = onLongClick, onClick = { onSegment(i) })
-                    .padding(vertical = 8.dp),
+                    .press(onLongClick = onLongClick, onClick = { onSegment(i) })
+                    .padding(vertical = 14.dp),
             )
         }
         Spacer(Modifier.width(20.dp))
@@ -324,14 +352,14 @@ fun BarAction(icon: ImageVector, label: String, onClick: () -> Unit, modifier: M
     val c = AdtTheme.colors
     Column(
         modifier
-            .height(64.dp)
-            .press(enabled = enabled, label = label, onClick = onClick)
+            .heightIn(min = 64.dp)
+            .press(enabled = enabled, onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        AdtIcon(icon, label, tint = if (enabled) c.ink else c.faint, size = 22.dp)
+        AdtIcon(icon, null, tint = if (enabled) c.ink else c.line, size = 22.dp)
         Spacer(Modifier.height(4.dp))
-        Txt(label, AdtTheme.type.caption, color = if (enabled) c.muted else c.faint, maxLines = 1)
+        Txt(label, AdtTheme.type.caption, color = if (enabled) c.muted else c.faint.copy(alpha = 0.6f), maxLines = 1)
     }
 }

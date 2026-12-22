@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -115,7 +116,7 @@ fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = M
             .size(width = 46.dp, height = 26.dp)
             .background(if (checked) c.ink else Color.Transparent)
             .border(1.5.dp, c.ink)
-            .press(role = androidx.compose.ui.semantics.Role.Switch, onClick = { onChange(!checked) })
+            .press(role = androidx.compose.ui.semantics.Role.Switch, toggled = checked, onClick = { onChange(!checked) })
             .padding(4.dp),
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
@@ -141,7 +142,7 @@ fun TextInput(
     Row(
         modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .border(1.5.dp, c.ink, AdtTheme.shape)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -184,16 +185,19 @@ fun Avatar(text: String, modifier: Modifier = Modifier, size: Dp = 40.dp) {
 
 // ============================================================ liste içi arama
 
+private val COMBINING_MARKS = Regex("\\p{Mn}+")
+private val TR_LOWER = java.util.Locale.forLanguageTag("tr")
+
 /** Türkçe harfleri ve aksanları sadeleştirir: "Aşk Şarkısı" → "ask sarkisi". */
 fun foldForSearch(s: String): String {
-    val lower = s.lowercase(java.util.Locale("tr"))
+    // Çoğu dosya adı düz ASCII'dir: aramada on binlerce ad için pahalı yola girme.
+    if (s.all { it.code < 0x80 }) return s.lowercase(java.util.Locale.ROOT)
+    val lower = s.lowercase(TR_LOWER)
         .replace('ı', 'i').replace('ş', 's').replace('ğ', 'g')
         .replace('ü', 'u').replace('ö', 'o').replace('ç', 'c')
     return java.text.Normalizer.normalize(lower, java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
+        .replace(COMBINING_MARKS, "")
 }
-
 
 fun queryWords(query: String): List<String> =
     foldForSearch(query).split(' ').map { it.trim() }.filter { it.isNotEmpty() }
-

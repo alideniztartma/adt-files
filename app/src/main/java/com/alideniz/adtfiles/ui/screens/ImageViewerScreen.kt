@@ -1,6 +1,5 @@
 package com.alideniz.adtfiles.ui.screens
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -28,14 +27,12 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,9 +51,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.alideniz.adtfiles.data.Prefs
 import com.alideniz.adtfiles.ops.Launcher
-import com.alideniz.adtfiles.ui.components.ConfirmDialog
+import com.alideniz.adtfiles.ui.AppState
 import com.alideniz.adtfiles.ui.components.IconBtn
 import com.alideniz.adtfiles.ui.components.Txt
 import com.alideniz.adtfiles.ui.components.press
@@ -65,7 +61,6 @@ import com.alideniz.adtfiles.ui.icons.AdtIcon
 import com.alideniz.adtfiles.ui.icons.AdtIcons
 import com.alideniz.adtfiles.ui.theme.AdtTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -75,36 +70,31 @@ private val IvBarBg = Color.Black.copy(alpha = 0.55f)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ImageViewerScreen(paths: List<String>, startIndex: Int, onBack: () -> Unit) {
+fun ImageViewerScreen(state: AppState, paths: List<String>, startIndex: Int, onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val items = remember(paths) { mutableStateListOf<String>().apply { addAll(paths) } }
     val pagerState = rememberPagerState(initialPage = startIndex.coerceIn(0, (paths.size - 1).coerceAtLeast(0))) { items.size }
     var barsVisible by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     val rotations = remember { mutableStateMapOf<String, Float>() }
     var infoPath by remember { mutableStateOf<String?>(null) }
-    var deletePath by remember { mutableStateOf<String?>(null) }
-    val askDelete by Prefs.confirmDelete.collectAsState()
+    // Silinen (ya da "Geri al" ile dönen) görsel: liste diskteki hâle göre güncellenir.
+    val tick = state.refreshTick
+    LaunchedEffect(tick) {
+        if (tick == 0) return@LaunchedEffect
+        val alive = withContext(Dispatchers.IO) { paths.filter { File(it).exists() } }
+        if (alive != items.toList()) {
+            zoomed = false
+            items.clear()
+            items.addAll(alive)
+            if (alive.isEmpty()) onBack()
+        }
+    }
 
     BackHandler(onBack = onBack)
-    LaunchedEffect(items.size) { if (items.isEmpty()) onBack() }
 
     val currentIndex = pagerState.currentPage.coerceIn(0, (items.size - 1).coerceAtLeast(0))
     val current = items.getOrNull(currentIndex)
-
-    fun doDelete(p: String) {
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) { runCatching { File(p).delete() }.getOrDefault(false) }
-            if (ok) {
-                rotations.remove(p)
-                items.remove(p)
-                zoomed = false
-            } else {
-                Toast.makeText(context, "Silinemedi", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (items.isNotEmpty()) {
@@ -170,9 +160,7 @@ fun ImageViewerScreen(paths: List<String>, startIndex: Int, onBack: () -> Unit) 
                 }
                 IvAction(AdtIcons.Info, "Bilgi") { infoPath = p }
                 IvAction(AdtIcons.Trash, "Sil") {
-                    if (p != null) {
-                        if (askDelete) deletePath = p else doDelete(p)
-                    }
+                    if (p != null) state.delete(listOf(p))
                 }
             }
         }
@@ -180,18 +168,6 @@ fun ImageViewerScreen(paths: List<String>, startIndex: Int, onBack: () -> Unit) 
 
     infoPath?.let { p ->
         PropertiesDialog(listOf(p)) { infoPath = null }
-    }
-    deletePath?.let { p ->
-        ConfirmDialog(
-            title = "Silinsin mi?",
-            message = "\"${File(p).name}\" kalıcı olarak silinecek.",
-            confirm = "Sil",
-            onDismiss = { deletePath = null },
-            onConfirm = {
-                deletePath = null
-                doDelete(p)
-            },
-        )
     }
 }
 
@@ -203,7 +179,7 @@ private fun IvAction(icon: ImageVector, label: String, onClick: () -> Unit) {
             .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        AdtIcon(icon, label, tint = Color.White, size = 22.dp)
+        AdtIcon(icon, null, tint = Color.White, size = 22.dp)
         Spacer(Modifier.height(4.dp))
         Txt(label, AdtTheme.type.caption, color = Color.White, maxLines = 1)
     }

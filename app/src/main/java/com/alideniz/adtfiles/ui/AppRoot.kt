@@ -40,15 +40,18 @@ import com.alideniz.adtfiles.ui.dialogs.TaskDialogs
 import com.alideniz.adtfiles.ui.dialogs.TasksSheet
 import com.alideniz.adtfiles.ui.icons.AdtIcon
 import com.alideniz.adtfiles.ui.icons.AdtIcons
+import com.alideniz.adtfiles.ui.screens.AnalysisScreen
 import com.alideniz.adtfiles.ui.screens.AppDialogLayer
 import com.alideniz.adtfiles.ui.screens.AppSheetLayer
 import com.alideniz.adtfiles.ui.screens.ArchiveScreen
 import com.alideniz.adtfiles.ui.screens.BrowserScreen
 import com.alideniz.adtfiles.ui.screens.HomeDrawer
 import com.alideniz.adtfiles.ui.screens.ImageViewerScreen
+import com.alideniz.adtfiles.ui.screens.RecentScreen
 import com.alideniz.adtfiles.ui.screens.SearchScreen
 import com.alideniz.adtfiles.ui.screens.SettingsScreen
 import com.alideniz.adtfiles.ui.screens.TextEditorScreen
+import com.alideniz.adtfiles.ui.screens.TrashScreen
 import com.alideniz.adtfiles.ui.theme.AdtTheme
 import kotlinx.coroutines.delay
 
@@ -93,8 +96,11 @@ fun AppRoot(state: AppState) {
                 is Screen.Archive -> ArchiveScreen(state, s.path, s.innerDir)
                 is Screen.Search -> SearchScreen(state, s.root)
                 is Screen.Editor -> TextEditorScreen(s.path, onBack = { state.pop() })
-                is Screen.Image -> ImageViewerScreen(s.paths, s.index, onBack = { state.pop() })
+                is Screen.Image -> ImageViewerScreen(state, s.paths, s.index, onBack = { state.pop() })
                 Screen.Settings -> SettingsScreen(onBack = { state.pop() })
+                Screen.Trash -> TrashScreen(state)
+                Screen.Recent -> RecentScreen(state)
+                is Screen.Analysis -> AnalysisScreen(state, s.root)
             }
         }
 
@@ -114,11 +120,14 @@ fun AppRoot(state: AppState) {
 private fun finishedText(t: TaskState): String {
     val base = when (t.status) {
         TaskStatus.FAILED -> return "Başarısız · " + (t.message ?: t.title)
-        TaskStatus.CANCELLED -> return "İptal edildi · " + t.title
+        TaskStatus.CANCELLED -> return if (t.trashKeys.isEmpty()) "İptal edildi · " + t.title
+        else "İptal edildi · ${t.trashKeys.size} öğe çöpe taşınmıştı"
         else -> when (t.kind) {
             TaskKind.COPY -> "Kopyalama bitti"
             TaskKind.MOVE -> "Taşıma bitti"
-            TaskKind.DELETE -> "Silme bitti"
+            TaskKind.DELETE -> "Kalıcı silindi"
+            TaskKind.TRASH -> if (t.trashKeys.size > 1) "${t.trashKeys.size} öğe çöpe taşındı" else "Çöp kutusuna taşındı"
+            TaskKind.RESTORE -> "Geri yüklendi"
             TaskKind.COMPRESS -> "Sıkıştırma bitti"
             TaskKind.EXTRACT -> "Çıkarma bitti"
             TaskKind.ARCHIVE_EDIT -> "Arşiv güncellendi"
@@ -133,7 +142,7 @@ private fun finishedText(t: TaskState): String {
     return if (note != null) "$base · $note" else base
 }
 
-private val OPENABLE_KINDS = setOf(TaskKind.COPY, TaskKind.MOVE, TaskKind.COMPRESS, TaskKind.EXTRACT)
+private val OPENABLE_KINDS = setOf(TaskKind.COPY, TaskKind.MOVE, TaskKind.COMPRESS, TaskKind.EXTRACT, TaskKind.RESTORE)
 
 /** Biten iş için altta kısa süre görünen şerit ("Çıkarma bitti · AÇ"). */
 @Composable
@@ -144,7 +153,8 @@ private fun FinishedStrip(state: AppState, modifier: Modifier) {
     if (note != null) holder[0] = note
     LaunchedEffect(note) {
         if (note != null) {
-            delay(4500)
+            // Geri alma düşünmek için zaman ister; sıradan bildirim kısa kalır.
+            delay(if (note.trashKeys.isEmpty()) 4500 else 8000)
             if (state.finishedNote === note) state.finishedNote = null
         }
     }
@@ -171,16 +181,23 @@ private fun FinishedStrip(state: AppState, modifier: Modifier) {
         ) {
             AdtIcon(
                 if (failed) AdtIcons.Warning else AdtIcons.Check, null,
-                tint = if (failed) c.paper else c.accent, size = 20.dp,
+                tint = if (failed) c.paper else c.accentOnInk, size = 20.dp,
             )
             Spacer(Modifier.width(12.dp))
             Txt(
                 finishedText(t), AdtTheme.type.bodyStrong, color = c.paper, maxLines = 2,
                 modifier = Modifier.weight(1f).padding(vertical = 14.dp),
             )
-            if (canOpen && path != null) {
+            if (t.trashKeys.isNotEmpty()) {
                 Txt(
-                    "AÇ", AdtTheme.type.label, color = c.accent, maxLines = 1,
+                    "GERİ AL", AdtTheme.type.label, color = c.accentOnInk, maxLines = 1,
+                    modifier = Modifier
+                        .press(label = "Geri al", onClick = { state.finishedNote = null; state.restore(t.trashKeys) })
+                        .padding(horizontal = 14.dp, vertical = 16.dp),
+                )
+            } else if (canOpen && path != null) {
+                Txt(
+                    "AÇ", AdtTheme.type.label, color = c.accentOnInk, maxLines = 1,
                     modifier = Modifier
                         .press(label = "Aç", onClick = { state.finishedNote = null; state.openResultPath(path) })
                         .padding(horizontal = 14.dp, vertical = 14.dp),

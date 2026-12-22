@@ -86,7 +86,7 @@ fun AppSheetLayer(state: AppState) {
             is AppSheet.Apk -> ApkMenuContent(state, s.item, ::act)
             is AppSheet.SplitApk -> {
                 val p = s.item.path
-                MenuRow(AdtIcons.Install, "Kur (bölünmüş)", act { state.installSplit(p) }, tint = AdtTheme.colors.accent)
+                MenuRow(AdtIcons.Install, "Kur (bölünmüş)", act { state.installSplit(p) }, tint = AdtTheme.colors.accentText)
                 MenuRow(AdtIcons.Eye, "İçeriği görüntüle", act { state.openArchive(p) })
                 MenuRow(AdtIcons.Extract, "Çıkar…", act { state.extractDialog(p) })
                 Line()
@@ -128,6 +128,7 @@ fun AppSheetLayer(state: AppState) {
                 MenuRow(AdtIcons.Bookmark, if (Prefs.isBookmarked(d)) "Yer iminden kaldır" else "Yer imine ekle", act { state.toggleBookmark(d) })
                 MenuRow(AdtIcons.Link, "Yolu kopyala", act { state.copyPath(d) })
                 MenuRow(AdtIcons.Compress, "Bu klasörü sıkıştır", act { state.compress(listOf(d)) })
+                MenuRow(AdtIcons.Stats, "Burada ne yer kaplıyor?", act { state.openTool(Screen.Analysis(d)) })
                 MenuRow(AdtIcons.Info, "Klasör özellikleri", act { state.properties(listOf(d)) })
                 MenuRow(AdtIcons.Home, "Ana klasöre git", act { state.goToDir(Prefs.homeDir.value) })
                 Line()
@@ -242,7 +243,7 @@ private fun ApkMenuContent(state: AppState, item: FileItem, act: (() -> Unit) ->
     line?.let {
         Txt(it, AdtTheme.type.caption, color = c.muted, maxLines = 2, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
     }
-    MenuRow(AdtIcons.Install, "Kur", act { Launcher.installApk(state.activity, p) }, tint = c.accent)
+    MenuRow(AdtIcons.Install, "Kur", act { Launcher.installApk(state.activity, p) }, tint = c.accentText)
     MenuRow(AdtIcons.Eye, "İçeriği görüntüle", act { state.openArchive(p) })
     MenuRow(AdtIcons.Apps, "Birlikte aç…", { state.sheet = AppSheet.OpenWith(p) })
     Line()
@@ -254,6 +255,7 @@ private fun SortSheetContent() {
     val sort by Prefs.sort.collectAsState()
     val showHidden by Prefs.showHidden.collectAsState()
     val showThumbs by Prefs.showThumbnails.collectAsState()
+    val showSize by Prefs.showFolderSize.collectAsState()
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         FieldLabel("Ölçüt")
         ChoiceChips(
@@ -267,6 +269,7 @@ private fun SortSheetContent() {
         ToggleRow("Klasörler önce", sort.foldersFirst, { Prefs.setSort(sort.copy(foldersFirst = it)) })
         ToggleRow("Gizli dosyaları göster", showHidden, { Prefs.setShowHidden(it) })
         ToggleRow("Küçük resimler", showThumbs, { Prefs.setShowThumbnails(it) })
+        ToggleRow("Klasör boyutları", showSize, { Prefs.setShowFolderSize(it) }, subtitle = "Liste görünümünde, klasör göründükçe hesaplanır")
     }
 }
 
@@ -287,7 +290,12 @@ fun AppDialogLayer(state: AppState) {
                 password = d.password,
                 message = d.message,
             )
-            is AppDialog.Confirm -> ConfirmDialog(d.title, d.message, d.confirm, dismiss) { state.dialog = null; d.onConfirm() }
+            is AppDialog.Confirm -> ConfirmDialog(
+                d.title, d.message, d.confirm, dismiss,
+                onConfirm = { state.dialog = null; d.onConfirm() },
+                extra = d.extra,
+                onExtra = d.onExtra?.let { f -> { state.dialog = null; f() } },
+            )
             is AppDialog.FolderPick -> FolderPickerDialog(d.title, d.startDir, dismiss) { dest -> state.dialog = null; d.onPick(dest) }
             is AppDialog.Compress -> CompressDialog(d.sources, dismiss) { out, opts ->
                 state.dialog = null

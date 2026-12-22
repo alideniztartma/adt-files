@@ -201,7 +201,7 @@ fun ExtractDialog(
         if (probeText != null) {
             Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (needsPassword) {
-                    AdtIcon(AdtIcons.Lock, null, tint = c.accent, size = 16.dp)
+                    AdtIcon(AdtIcons.Lock, null, tint = c.accentText, size = 16.dp)
                     Spacer(Modifier.width(6.dp))
                 }
                 Txt(probeText, AdtTheme.type.caption, color = if (needsPassword) c.ink else c.muted)
