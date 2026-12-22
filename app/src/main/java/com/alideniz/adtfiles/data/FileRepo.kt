@@ -6,6 +6,12 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.webkit.MimeTypeMap
+import com.alideniz.adtfiles.core.NameKey
+import com.alideniz.adtfiles.core.Names
+import com.alideniz.adtfiles.core.TempFiles
+import com.alideniz.adtfiles.core.TrashBin
+import com.alideniz.adtfiles.core.Trees
+import com.alideniz.adtfiles.core.formatBytes
 import com.alideniz.adtfiles.ui.components.foldForSearch
 import com.alideniz.adtfiles.ui.components.queryWords
 import kotlinx.coroutines.Dispatchers
@@ -15,8 +21,9 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.nio.file.Files
-import java.text.CollationKey
-import java.text.Collator
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
@@ -37,20 +44,8 @@ object FileRepo {
 
     // ------------------------------------------------------------------ uzantı / tür / mime
 
-    private val COMPOUND_EXTS = listOf(
-        "tar.gz", "tar.bz2", "tar.xz", "tar.lz4", "tar.zst", "tar.lzma", "tar.lz", "tar.z", "tar.br",
-    )
-
     /** "a.tar.gz" → "tar.gz", "b.TXT" → "txt", ".bashrc" → "", "x" → "". */
-    fun extOf(name: String): String {
-        val lower = name.lowercase(Locale.ROOT)
-        for (c in COMPOUND_EXTS) {
-            if (lower.length > c.length + 1 && lower.endsWith(".$c")) return c
-        }
-        val dot = lower.lastIndexOf('.')
-        if (dot <= 0 || dot == lower.length - 1) return ""
-        return lower.substring(dot + 1)
-    }
+    fun extOf(name: String): String = Names.extOf(name)
 
     private fun hs(vararg s: String): Set<String> = s.toHashSet()
 
@@ -200,27 +195,34 @@ object FileRepo {
 
     // ------------------------------------------------------------------ listeleme
 
-    private fun isSymlink(f: File): Boolean =
-        try { Files.isSymbolicLink(f.toPath()) } catch (_: Throwable) { false }
-
     fun toItem(file: File, countChildren: Boolean = false): FileItem {
-        val isDir = file.isDirectory
+        val path = file.toPath()
+        // Tek sistem çağrısıyla tür, boyut ve tarih: File.isDirectory + length + lastModified ayrı ayrı
+        // sorulduğunda 10.000 dosyalık klasör saniyeler sürüyordu.
+        var attrs = readAttrs(path, LinkOption.NOFOLLOW_LINKS)
+        val link = attrs?.isSymbolicLink == true
+        if (link) attrs = readAttrs(path) ?: attrs
+        val isDir = attrs?.isDirectory == true
         val name = file.name.ifEmpty { file.path }
         return FileItem(
             path = file.absolutePath,
             name = name,
             isDir = isDir,
-            size = if (isDir) 0L else file.length(),
-            modified = file.lastModified(),
+            size = if (isDir) 0L else attrs?.size() ?: 0L,
+            modified = attrs?.lastModifiedTime()?.toMillis() ?: 0L,
             hidden = name.startsWith("."),
-            childCount = if (isDir && countChildren) (file.list()?.size ?: -1) else -1,
+            childCount = if (isDir && countChildren) childCount(file.path) else -1,
             kind = kindOf(name, isDir),
             ext = if (isDir) "" else extOf(name),
-            canRead = file.canRead(),
-            canWrite = file.canWrite(),
-            isSymlink = isSymlink(file),
+            isSymlink = link,
         )
     }
+
+    private fun readAttrs(p: Path, vararg opts: LinkOption): BasicFileAttributes? =
+        try { Files.readAttributes(p, BasicFileAttributes::class.java, *opts) } catch (_: Exception) { null }
+
+    /** Klasördeki öğe sayısı (okunamazsa -1). Listede yalnızca görünen satırlar için istenir. */
+    fun childCount(dir: String): Int = File(dir).list()?.size ?: -1
 
     suspend fun list(dir: String, showHidden: Boolean, sort: SortSpec, countChildren: Boolean): List<FileItem> =
         withContext(Dispatchers.IO) {
@@ -230,68 +232,26 @@ object FileRepo {
             if (!d.isDirectory) throw IOException("Bir klasör değil: $dir")
             val children = d.listFiles() ?: throw SecurityException("Bu klasöre erişim izni yok: $dir")
             val out = ArrayList<FileItem>(children.size)
-            for (f in children) {
-                if (!showHidden && f.name.startsWith(".")) continue
+            children.forEachIndexed { i, f ->
+                if (i and 0xFF == 0) ensureActive()
+                val name = f.name
+                if (!showHidden && name.startsWith(".")) return@forEachIndexed
+                // Çöp kutusu ve sürmekte olan işlerin geçici dosyaları gizliler açıkken de görünmez:
+                // çöpün kendi ekranı var, içindekilerin elle karıştırılması geri almayı bozar.
+                if (name == TrashBin.DIR_NAME || TempFiles.isTemp(name)) return@forEachIndexed
                 out.add(toItem(f, countChildren))
             }
             ensureActive()
             sorted(out, sort)
         }
 
-    // ------------------------------------------------------------------ doğal sıralama
-
-    private fun newCollator(): Collator = Collator.getInstance(TR).apply { strength = Collator.SECONDARY }
-
-    /** Bir adın parçaları: sayı parçaları String (rakamlar), metin parçaları CollationKey. */
-    private class NameKey(val name: String, val parts: Array<Any>)
-
-    private fun keyOf(name: String, collator: Collator): NameKey {
-        val parts = ArrayList<Any>(4)
-        var i = 0
-        val n = name.length
-        while (i < n) {
-            val start = i
-            val digit = name[i].isDigit()
-            while (i < n && name[i].isDigit() == digit) i++
-            val chunk = name.substring(start, i)
-            parts.add(if (digit) chunk else collator.getCollationKey(chunk))
-        }
-        return NameKey(name, parts.toTypedArray())
-    }
-
-    private fun compareDigits(a: String, b: String): Int {
-        val ta = a.trimStart('0')
-        val tb = b.trimStart('0')
-        if (ta.length != tb.length) return ta.length - tb.length
-        val c = ta.compareTo(tb)
-        if (c != 0) return c
-        return a.length - b.length
-    }
-
-    private fun compareKeys(a: NameKey, b: NameKey): Int {
-        val pa = a.parts
-        val pb = b.parts
-        val n = minOf(pa.size, pb.size)
-        for (i in 0 until n) {
-            val x = pa[i]
-            val y = pb[i]
-            val c = when {
-                x is String && y is String -> compareDigits(x, y)
-                x is CollationKey && y is CollationKey -> x.compareTo(y)
-                x is String -> -1 // sayı metinden önce
-                else -> 1
-            }
-            if (c != 0) return c
-        }
-        if (pa.size != pb.size) return pa.size - pb.size
-        return a.name.compareTo(b.name)
-    }
+    // ------------------------------------------------------------------ sıralama
 
     /** Doğal sıralama (a2 < a10), Türkçe harf duyarlı; klasörler (istenirse) her zaman önce. */
     fun sorted(items: List<FileItem>, sort: SortSpec): List<FileItem> {
         if (items.size < 2) return items.toList()
-        val collator = newCollator()
-        val keyed = items.map { it to keyOf(it.name, collator) }
+        val collator = NameKey.collator()
+        val keyed = items.map { it to NameKey.of(it.name, collator) }
         val dir = if (sort.ascending) 1 else -1
         val cmp = Comparator<Pair<FileItem, NameKey>> { p, q ->
             val a = p.first
@@ -310,7 +270,7 @@ object FileRepo {
                 SortBy.TYPE -> a.ext.compareTo(b.ext)
             }
             if (primary != 0) return@Comparator primary * dir
-            val byName = compareKeys(p.second, q.second)
+            val byName = p.second.compareTo(q.second)
             if (sort.by == SortBy.NAME) byName * dir else byName
         }
         return keyed.sortedWith(cmp).map { it.first }
@@ -381,51 +341,13 @@ object FileRepo {
         return File(clean).parent
     }
 
-    private val COPY_SUFFIX = Regex("^(.*) \\((\\d+)\\)$")
-
     /** "a.txt" varsa "a (1).txt"; "x.tar.gz" → "x (1).tar.gz"; "a (1).txt" varsa "a (2).txt". */
-    fun uniqueName(dir: String, name: String): String {
-        val existing = File(dir, name)
-        if (!existing.exists()) return name
-        val isDir = existing.isDirectory
-        val ext = if (isDir) "" else extOf(name)
-        val (base0, suffix) = if (ext.isNotEmpty() && name.length > ext.length + 1) {
-            name.substring(0, name.length - ext.length - 1) to name.substring(name.length - ext.length - 1)
-        } else name to ""
-        var base = base0
-        var n = 1
-        COPY_SUFFIX.matchEntire(base0)?.let { m ->
-            base = m.groupValues[1]
-            n = (m.groupValues[2].toIntOrNull() ?: 0) + 1
-        }
-        while (true) {
-            val candidate = "$base ($n)$suffix"
-            if (!File(dir, candidate).exists()) return candidate
-            n++
-        }
-    }
+    fun uniqueName(dir: String, name: String): String =
+        Names.unique(name, File(dir, name).isDirectory) { Trees.present(File(dir, it)) }
 
     // ------------------------------------------------------------------ biçimlendirme
 
-    fun formatSize(bytes: Long): String {
-        if (bytes < 0) return "—"
-        val binary = Prefs.binaryUnits.value
-        val unit = if (binary) 1024.0 else 1000.0
-        if (bytes < unit) return "$bytes B"
-        val units = arrayOf("KB", "MB", "GB", "TB", "PB", "EB")
-        var v = bytes.toDouble() / unit
-        var i = 0
-        while (v >= unit && i < units.size - 1) {
-            v /= unit
-            i++
-        }
-        val num = when {
-            v >= 100 -> String.format(TR, "%.0f", v)
-            v >= 10 -> String.format(TR, "%.1f", v)
-            else -> String.format(TR, "%.2f", v).trimEnd('0').trimEnd(',', '.')
-        }
-        return "$num ${units[i]}"
-    }
+    fun formatSize(bytes: Long): String = formatBytes(bytes, Prefs.binaryUnits.value)
 
     private val dateFmt = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d MMM yyyy HH:mm", TR)
@@ -442,7 +364,7 @@ object FileRepo {
     suspend fun dirStats(path: String, isCancelled: () -> Boolean = { false }): DirStats =
         withContext(Dispatchers.IO) {
             val root = File(path)
-            if (!root.isDirectory || isSymlink(root)) {
+            if (!root.isDirectory || Trees.isSymlink(root)) {
                 return@withContext if (root.exists()) DirStats(1, 0, root.length()) else DirStats(0, 0, 0)
             }
             var files = 0
@@ -458,7 +380,7 @@ object FileRepo {
                 for (c in children) {
                     if (c.isDirectory) {
                         dirs++
-                        if (!isSymlink(c)) stack.push(c)
+                        if (!Trees.isSymlink(c)) stack.push(c)
                     } else {
                         files++
                         bytes += c.length()
@@ -509,10 +431,11 @@ object FileRepo {
             for (i in children.indices.reversed()) {
                 val c = children[i]
                 val name = c.name
+                if (name == TrashBin.DIR_NAME || TempFiles.isTemp(name)) continue
                 if (!includeHidden && name.startsWith(".")) continue
                 val isDir = c.isDirectory
                 if (matcher(name)) onFound(toItem(c))
-                if (isDir && !isSymlink(c)) stack.push(c)
+                if (isDir && !Trees.isSymlink(c)) stack.push(c)
             }
         }
     }

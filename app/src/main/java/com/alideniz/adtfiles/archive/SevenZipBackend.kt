@@ -1,5 +1,8 @@
 package com.alideniz.adtfiles.archive
 
+import com.alideniz.adtfiles.core.Space
+import com.alideniz.adtfiles.core.TempFiles
+import com.alideniz.adtfiles.ops.CopyEngine
 import com.alideniz.adtfiles.ops.TaskContext
 import net.sf.sevenzipjbinding.ArchiveFormat
 import net.sf.sevenzipjbinding.ExtractAskMode
@@ -179,6 +182,7 @@ internal object SevenZipBackend {
         private val password: String?,
         private val ctx: TaskContext,
         private val testMode: Boolean,
+        private val resolver: TargetResolver? = null,
     ) : IArchiveExtractCallback, ICryptoGetTextPassword {
         private var totalBytes = 0L
         var currentIndex = -1
@@ -188,6 +192,13 @@ internal object SevenZipBackend {
         val okIndices = ArrayList<Int>()
         val failed = ArrayList<Pair<Int, ExtractOperationResult?>>()
         var passwordNeeded = false
+        /** Diske yazarken çıkan asıl hata: 7-Zip yerel kodundan geçerken kaybolur, burada saklanır. */
+        var ioError: IOException? = null
+
+        private fun fail(message: String, e: IOException): Nothing {
+            if (ioError == null) ioError = e
+            throw SevenZipException(message, e)
+        }
 
         override fun setTotal(total: Long) {
             this.totalBytes = total
@@ -214,12 +225,12 @@ internal object SevenZipBackend {
             if (testMode || extractAskMode != ExtractAskMode.EXTRACT) return null
             val target = targets[index] ?: return null
             val e = entries[index]
-            if (e == null || e.isDir) {
-                target.mkdirs()
-                return null
-            }
             try {
-                target.parentFile?.mkdirs()
+                if (e == null || e.isDir) {
+                    if (resolver != null) resolver.ensureDir(target) else target.mkdirs()
+                    return null
+                }
+                target.parentFile?.let { if (resolver != null) resolver.ensureDir(it) else it.mkdirs() }
                 val tmp = partFileFor(target)
                 val out = BufferedOutputStream(FileOutputStream(tmp), BUF_SIZE)
                 currentTmp = tmp
@@ -227,13 +238,14 @@ internal object SevenZipBackend {
                 return ISequentialOutStream { data ->
                     try {
                         out.write(data)
+                        resolver?.space?.add(data.size.toLong())
                     } catch (ex: IOException) {
-                        throw SevenZipException("Yazılamadı: ${target.name}", ex)
+                        fail("Yazılamadı: ${target.name}", ex)
                     }
                     data.size
                 }
             } catch (ex: IOException) {
-                throw SevenZipException("Dosya oluşturulamadı: ${target.name}", ex)
+                fail("Dosya oluşturulamadı: ${target.name}", ex)
             }
         }
 
@@ -245,10 +257,16 @@ internal object SevenZipBackend {
             val tmp = currentTmp
             currentOut = null
             currentTmp = null
-            closeQuietly(out)
+            // Tampondaki son baytlar burada diske iner: hata yutulursa eksik dosya "tamam" sayılırdı.
+            try {
+                out?.close()
+            } catch (ex: IOException) {
+                TempFiles.release(tmp)
+                fail("Yazılamadı", ex)
+            }
             val wanted = testMode || (currentMode == ExtractAskMode.EXTRACT && targets.containsKey(idx))
             if (!wanted) {
-                deleteQuietly(tmp)
+                TempFiles.release(tmp)
                 return
             }
             if (extractOperationResult == ExtractOperationResult.OK) {
@@ -258,20 +276,21 @@ internal object SevenZipBackend {
                         try {
                             commitPart(tmp, target, entries[idx]?.modified ?: 0L)
                         } catch (ex: IOException) {
-                            throw SevenZipException("Taşınamadı: ${target.name}", ex)
+                            TempFiles.release(tmp)
+                            fail("Taşınamadı: ${target.name}", ex)
                         }
                     }
                 }
                 okIndices.add(idx)
             } else {
-                deleteQuietly(tmp)
+                TempFiles.release(tmp)
                 failed.add(idx to extractOperationResult)
             }
         }
 
         fun closeCurrent() {
             closeQuietly(currentOut)
-            deleteQuietly(currentTmp)
+            TempFiles.release(currentTmp)
             currentOut = null
             currentTmp = null
         }
@@ -295,7 +314,7 @@ internal object SevenZipBackend {
             for (e in synthesizeDirs(raw)) {
                 if (!e.isDir) continue
                 val t = resolver.target(e.path, true) ?: continue
-                t.mkdirs()
+                resolver.ensureDir(t)
                 if (e.modified > 0) dirTimes[t] = e.modified
             }
             for (e in raw) {
@@ -311,23 +330,29 @@ internal object SevenZipBackend {
             }
             if (needPassword && password == null) throw PasswordRequiredException()
             val indices = targets.keys.sorted().toIntArray()
-            val cb = ExtractCb(targets, entries, password, ctx, false)
+            // Katı arşivde girdi başına sıkışık boyut güvenilir değil: oranı arşivin kendi boyutuna göre ölç.
+            resolver.begin(entries.values.sumOf { it.size }, Volumes.allVolumeFiles(path).sumOf { it.length() })
+            val cb = ExtractCb(targets, entries, password, ctx, false, resolver)
             try {
                 op.archive.extract(indices, false, cb)
             } catch (e: SevenZipException) {
                 cb.closeCurrent()
                 if (ctx.isCancelled) throw cancelled()
                 for (i in cb.okIndices) entries[i]?.let { done.add(it.path) }
+                cb.ioError?.let { throw it }
                 if (cb.passwordNeeded) throw PasswordRequiredException()
                 throw IOException(e.message ?: "Çıkarma hatası", e)
             } finally {
                 cb.closeCurrent()
             }
             if (ctx.isCancelled) throw cancelled()
+            cb.ioError?.let { throw it }
             for (i in cb.okIndices) entries[i]?.let { done.add(it.path) }
             if (cb.failed.isNotEmpty()) {
                 val encFail = cb.failed.any { (i, r) -> entries[i]?.encrypted == true && looksLikeWrongPassword(r) }
-                if (encFail) {
+                // Şifreli başka bir dosya açıldıysa şifre doğrudur; kalan hata bozuk veridir, şifreyi tekrar sorma.
+                val proven = cb.okIndices.any { i -> entries[i]?.let { it.encrypted && it.size > 0 } == true }
+                if (encFail && !proven) {
                     if (cb.passwordNeeded || password == null) throw PasswordRequiredException()
                     throw WrongPasswordException()
                 }
@@ -356,7 +381,7 @@ internal object SevenZipBackend {
             }
             if (ctx.isCancelled) throw cancelled()
             val encFail = cb.failed.any { (i, r) -> entries[i]?.encrypted == true && looksLikeWrongPassword(r) }
-            if (encFail && cb.okIndices.none { entries[it]?.encrypted == true }) throw WrongPasswordException()
+            if (encFail && cb.okIndices.none { i -> entries[i]?.let { it.encrypted && it.size > 0 } == true }) throw WrongPasswordException()
             val errors = cb.failed.map { (i, r) -> "${entries[i]?.path}: ${failText(r)}" }
             return TestResult(errors.isEmpty(), files.size, errors)
         }
@@ -420,8 +445,18 @@ internal object SevenZipBackend {
         }
     }
 
+    /** 7-Zip sarmalı içindeki asıl neden ("ENOSPC" gibi) varsa onun mesajı. */
+    private fun rootMessage(e: Throwable): String? {
+        var c: Throwable? = e
+        while (c != null) {
+            if (c is IOException && c !is SevenZipException) return c.message
+            c = c.cause
+        }
+        return e.message
+    }
+
     /** 7z oluşturur; döndürülen: ilk parça (bölünmüşse "x.7z.001"). */
-    fun create7z(items: List<SourceItem>, outPath: String, opts: CompressOptions, ctx: TaskContext, created: MutableList<File>): String {
+    fun create7z(items: List<SourceItem>, outPath: String, opts: CompressOptions, ctx: TaskContext): String {
         if (!ArchiveEngine.nativeReady()) throw UnsupportedArchiveException("7-Zip yerel kütüphanesi yüklenemedi")
         val password = opts.password?.takeIf { it.isNotEmpty() }
         val out = SevenZip.openOutArchive7z()
@@ -440,14 +475,9 @@ internal object SevenZipBackend {
                 stream = vs
                 outStream = vs
                 result = vs.volumeFile(0).path
-                try {
-                    out.createArchive(outStream, items.size, cb)
-                } finally {
-                    created.addAll(vs.createdFiles())
-                }
+                out.createArchive(outStream, items.size, cb)
             } else {
                 val f = File(outPath)
-                created.add(f)
                 val raf = RandomAccessFile(f, "rw")
                 raf.setLength(0)
                 val rs = RandomAccessFileOutStream(raf)
@@ -457,7 +487,7 @@ internal object SevenZipBackend {
             }
         } catch (e: SevenZipException) {
             if (ctx.isCancelled) throw cancelled()
-            throw IOException(e.message ?: "7z oluşturulamadı", e)
+            throw IOException(rootMessage(e) ?: "7z oluşturulamadı", e)
         } finally {
             cb.closeAll()
             closeQuietly(stream)
@@ -550,13 +580,21 @@ internal object SevenZipBackend {
         makePlan: suspend (List<ArchiveEntry>) -> List<Upd>?,
     ) {
         val original = File(path)
-        val tmp = File(original.parentFile, "." + original.name + ".adttmp")
-        var ok = false
+        val tmp = partFileFor(original)
+        var expected = 0
         try {
             openRaw(path, password).use { op ->
                 val raw = rawEntries(op, ArchiveEngine.baseName(original.name))
                 val plan = makePlan(raw) ?: return
+                expected = plan.size
                 ctx.ensureActive()
+                val adding = plan.filterIsInstance<Upd.NewFile>()
+                Space.require(original.absoluteFile.parentFile ?: original, original.length() + adding.sumOf { it.file.length() })
+                if (adding.isNotEmpty() && raw.any { it.encrypted }) {
+                    // Şifreli arşive şifresiz (ya da başka şifreyle) dosya eklenmesin.
+                    if (password == null) throw PasswordRequiredException()
+                    checkPassword(op, raw, password, ctx)
+                }
                 val fmt = op.archive.getArchiveFormat()
                 if (fmt != ArchiveFormat.SEVEN_ZIP && fmt != ArchiveFormat.ZIP && fmt != ArchiveFormat.TAR) {
                     throw UnsupportedArchiveException("Bu arşiv biçimi düzenlenemez")
@@ -573,23 +611,37 @@ internal object SevenZipBackend {
                     out.updateItems(os, plan.size, cb)
                 } catch (e: SevenZipException) {
                     if (ctx.isCancelled) throw cancelled()
-                    throw IOException(e.message ?: "Arşiv güncellenemedi", e)
+                    throw IOException(rootMessage(e) ?: "Arşiv güncellenemedi", e)
                 } finally {
                     cb.closeAll()
                     closeQuietly(os)
                 }
             }
             ctx.ensureActive()
-            if (!original.delete() || !tmp.renameTo(original)) {
-                if (!original.exists()) {
-                    tmp.inputStream().use { i -> original.outputStream().use { o -> i.copyTo(o, BUF_SIZE) } }
-                } else {
-                    throw IOException("Arşiv değiştirilemedi")
-                }
+            // Yenisi açılıyor ve beklenen sayıda girdi içeriyorsa tek adımda eskisinin yerine geçer.
+            val got = try {
+                if (expected == 0) 0 // boş kalan arşiv: bazı biçimlerde açılacak bir şey yok
+                else openRaw(tmp.path, password).use { it.archive.getNumberOfItems() }
+            } catch (e: Exception) {
+                throw IOException("Yeni arşiv doğrulanamadı; eskisi olduğu gibi duruyor", e)
             }
-            ok = true
+            if (got != expected) throw IOException("Yeni arşiv doğrulanamadı; eskisi olduğu gibi duruyor")
+            CopyEngine.moveOver(tmp, original)
         } finally {
-            if (!ok || tmp.exists()) deleteQuietly(tmp)
+            TempFiles.release(tmp)
         }
+    }
+
+    /** Şifreyi en küçük şifreli girdiyle dener. */
+    private fun checkPassword(op: Opened, raw: List<ArchiveEntry>, password: String, ctx: TaskContext) {
+        val probe = raw.filter { it.encrypted && !it.isDir && it.size > 0 }.minByOrNull { it.size } ?: return
+        val cb = ExtractCb(emptyMap(), mapOf(probe.index to probe), password, SilentContext(ctx), true)
+        try {
+            op.archive.extract(intArrayOf(probe.index), true, cb)
+        } catch (e: SevenZipException) {
+            if (ctx.isCancelled) throw cancelled()
+            throw WrongPasswordException()
+        }
+        if (probe.index !in cb.okIndices) throw WrongPasswordException()
     }
 }

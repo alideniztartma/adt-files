@@ -1,7 +1,15 @@
 package com.alideniz.adtfiles.archive
 
+import com.alideniz.adtfiles.core.Names
+import com.alideniz.adtfiles.core.SafePath
+import com.alideniz.adtfiles.core.Space
+import com.alideniz.adtfiles.core.SpaceGuard
+import com.alideniz.adtfiles.core.TempFiles
+import com.alideniz.adtfiles.core.Trees
+import com.alideniz.adtfiles.core.formatBytes
 import com.alideniz.adtfiles.ops.ConflictAction
 import com.alideniz.adtfiles.ops.ConflictDecision
+import com.alideniz.adtfiles.ops.CopyEngine
 import com.alideniz.adtfiles.ops.OverwriteMode
 import com.alideniz.adtfiles.ops.TaskContext
 import kotlinx.coroutines.CancellationException
@@ -11,25 +19,16 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Locale
 
 /*
  * Arşiv motorunun ortak yardımcıları (yalnızca archive paketi içinde kullanılır).
  */
 
 internal const val BUF_SIZE = 64 * 1024
-internal const val PART_SUFFIX = ".adtpart"
 
-/** Arşiv içi yolu normalleştirir: "\" → "/", baştaki "/" ve "./" atılır, sondaki "/" atılır. */
-internal fun normEntryPath(raw: String?): String {
-    if (raw == null) return ""
-    var p = raw.replace('\\', '/')
-    while (p.startsWith("./")) p = p.substring(2)
-    p = p.trimStart('/')
-    p = p.trimEnd('/')
-    // Çift eğik çizgileri sadeleştir
-    while (p.contains("//")) p = p.replace("//", "/")
-    return p
-}
+/** Arşiv içi yolu normalleştirir (bkz. [SafePath.normalize]). */
+internal fun normEntryPath(raw: String?): String = SafePath.normalize(raw)
 
 internal fun nameOf(path: String): String = path.substringAfterLast('/')
 
@@ -71,43 +70,31 @@ internal fun synthesizeDirs(raw: List<ArchiveEntry>): List<ArchiveEntry> {
     return out
 }
 
-/** [selection] null ise hepsi; aksi halde tam eşleşme ya da klasör öneki. */
-internal fun isSelected(path: String, selection: List<String>?): Boolean {
-    if (selection == null) return true
-    for (s in selection) {
-        val n = normEntryPath(s)
-        if (n.isEmpty()) return true
-        if (path == n || path.startsWith("$n/")) return true
+/** Seçili girdiler: null ise hepsi; aksi halde tam eşleşme ya da seçili bir klasörün altı. */
+internal class EntrySelection(paths: List<String>?) {
+    private val set: Set<String>? = paths?.map { normEntryPath(it) }?.toHashSet()
+
+    /** [path] normalleştirilmiş olmalı. Seçim ne kadar büyük olursa olsun yol derinliği kadar iş yapar. */
+    operator fun contains(path: String): Boolean {
+        val s = set ?: return true
+        if ("" in s) return true
+        var p = path
+        while (p.isNotEmpty()) {
+            if (p in s) return true
+            p = parentOf(p)
+        }
+        return false
     }
-    return false
 }
 
-/** Android depolamasında geçersiz karakterleri "_" yapar. */
-internal fun sanitizeName(name: String): String {
-    val sb = StringBuilder(name.length)
-    for (c in name) {
-        sb.append(if (c < ' ' || c in "\"*:<>?\\|") '_' else c)
+/** Dizinde ve [taken] içinde olmayan ad: "a (1).txt", "x (1).tar.gz", "b (1).7z.001"… */
+internal fun uniqueFile(dir: File, name: String, taken: (File) -> Boolean = { false }): File {
+    val part = Regex("^(.*)(\\.(?:7z|zip)\\.\\d{3})$", RegexOption.IGNORE_CASE).matchEntire(name)
+    if (part == null) {
+        return File(dir, Names.unique(name, false) { n -> File(dir, n).let { Trees.present(it) || taken(it) } })
     }
-    var s = sb.toString().trimEnd(' ', '.')
-    if (s.isEmpty() || s == "." || s == "..") s = "_"
-    return s
-}
-
-/** Aynı adlı dosya varsa "a (1).txt", "x (1).tar.gz" … */
-internal fun uniqueFile(dir: File, name: String): File {
-    var f = File(dir, name)
-    if (!f.exists()) return f
-    val lower = name.lowercase()
-    val doubleExt = listOf(".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma", ".7z.001", ".zip.001")
-    val ext = doubleExt.firstOrNull { lower.endsWith(it) }?.let { name.substring(name.length - it.length) }
-        ?: name.lastIndexOf('.').let { if (it > 0) name.substring(it) else "" }
-    val stem = name.substring(0, name.length - ext.length)
-    var i = 1
-    while (f.exists()) {
-        f = File(dir, "$stem ($i)$ext")
-        i++
-    }
-    return f
+    val (stem, ext) = part.destructured
+    return File(dir, Names.unique(stem, true) { n -> File(dir, n + ext).let { Trees.present(it) || taken(it) } } + ext)
 }
 
 /** Arşiv içi ad için benzersiz ad ("a (1).txt"). */
@@ -115,23 +102,13 @@ internal fun uniqueEntryPath(path: String, exists: (String) -> Boolean): String 
     if (!exists(path)) return path
     val parent = parentOf(path)
     val name = nameOf(path)
-    val dot = name.lastIndexOf('.')
-    val stem = if (dot > 0) name.substring(0, dot) else name
-    val ext = if (dot > 0) name.substring(dot) else ""
-    var i = 1
-    while (true) {
-        val cand = (if (parent.isEmpty()) "" else "$parent/") + "$stem ($i)$ext"
-        if (!exists(cand)) return cand
-        i++
-    }
+    val pre = if (parent.isEmpty()) "" else "$parent/"
+    return pre + Names.unique(name, false) { exists(pre + it) }
 }
 
 internal fun deleteQuietly(f: File?) {
     if (f == null) return
-    try {
-        if (f.isDirectory) f.deleteRecursively() else f.delete()
-    } catch (_: Throwable) {
-    }
+    try { Trees.delete(f) } catch (_: Throwable) { }
 }
 
 internal fun closeQuietly(c: AutoCloseable?) {
@@ -184,51 +161,128 @@ internal fun copyStream(input: InputStream, output: OutputStream, ctx: TaskConte
 /** Sıkıştırmaya giren tek öğe: diskteki dosya/klasör ve arşiv içi yolu. */
 internal data class SourceItem(val file: File, val entryPath: String, val isDir: Boolean, val size: Long, val modified: Long)
 
-/** Kaynakları özyinelemeli toplar; arşivde kök = kaynağın adı ([prefix] altında). Sembolik bağ döngülerinden kaçınır. */
-internal fun collectSources(sources: List<String>, prefix: String = ""): List<SourceItem> {
+/** [unreadable]: içeriği okunamayan klasörler; [links]: içine girilmeyen klasör bağları ve kopuk bağlar. */
+internal class SourceList(val items: List<SourceItem>, val unreadable: Int, val links: Int)
+
+/**
+ * Kaynakları özyinelemeli toplar; arşivde kök = kaynağın adı ([prefix] altında). Farklı klasörlerden
+ * aynı adla gelen iki kaynak "ad" ve "ad (1)" olur (aksi halde çıkarınca biri ötekini ezerdi).
+ * Klasör bağlarının içine girilmez: hem döngü riski, hem de "kaynağı sil" başka bir klasörü silerdi.
+ */
+internal fun collectSources(sources: List<String>, prefix: String = "", ctx: TaskContext? = null): SourceList {
     val out = ArrayList<SourceItem>()
     val pre = normEntryPath(prefix).let { if (it.isEmpty()) "" else "$it/" }
-    val visited = HashSet<String>()
+    var unreadable = 0
+    var links = 0
     fun walk(f: File, path: String) {
-        if (f.isDirectory) {
-            val canon = try { f.canonicalPath } catch (_: IOException) { f.absolutePath }
-            if (!visited.add(canon)) return
-            out.add(SourceItem(f, path, true, 0, f.lastModified()))
-            val children = f.listFiles() ?: return
-            children.sortBy { it.name }
-            for (c in children) walk(c, "$path/${c.name}")
-        } else if (f.exists()) {
-            out.add(SourceItem(f, path, false, f.length(), f.lastModified()))
+        ctx?.ensureActive()
+        when {
+            Trees.isRealDir(f) -> {
+                out.add(SourceItem(f, path, true, 0, f.lastModified()))
+                val children = f.listFiles()
+                if (children == null) { unreadable++; return }
+                children.sortBy { it.name }
+                for (c in children) if (!TempFiles.isTemp(c.name)) walk(c, "$path/${c.name}")
+            }
+            f.isFile -> out.add(SourceItem(f, path, false, f.length(), f.lastModified()))
+            else -> links++
         }
     }
+    val roots = HashSet<String>()
     for (s in sources) {
         val f = File(s)
-        if (!f.exists()) throw IOException("Bulunamadı: ${f.name}")
-        walk(f, pre + f.name)
+        if (!Trees.present(f)) throw IOException("Bulunamadı: ${f.name}")
+        val name = Names.unique(f.name, Trees.isRealDir(f)) { it in roots }
+        roots.add(name)
+        walk(f, pre + name)
     }
-    return out
+    return SourceList(out, unreadable, links)
 }
 
-/** Çıkarma hedeflerini belirler: seçim, önek atma, zip-slip koruması ve çakışma kararları. */
-internal interface TargetResolver {
+/**
+ * Çıkarma hedeflerini belirler. Arka uçlar diske yalnızca bunun verdiği yollara, bunun
+ * yardımcılarıyla yazar; böylece yol kaçışı, yer denetimi ve temizlik tek yerdedir.
+ */
+internal abstract class TargetResolver(base: File) {
+    /** Hedef klasör (boş alan bunun üzerinden ölçülür). */
+    val space = SpaceGuard(base)
+    private val baseDir = base
+    private val madeDirs = LinkedHashSet<File>()
+    private var bombAsked = false
+    /** Diske yazılmayan bağlantı (link) girdileri. */
+    var linksSkipped = 0
+
     /** null → bu girdi çıkarılmayacak. */
-    suspend fun target(entryPath: String, isDir: Boolean): File?
+    abstract suspend fun target(entryPath: String, isDir: Boolean): File?
+
+    /** Zip bombası kuşkusunda kullanıcıya sor; vazgeçerse iptal. */
+    protected abstract suspend fun confirmBomb(unpacked: Long, packed: Long)
+
+    /** Çıkarma başlamadan: başlıklardaki boyuta göre yer ve bomba denetimi. */
+    suspend fun begin(unpacked: Long, packed: Long) {
+        Space.require(baseDir, unpacked, Space.RESERVE)
+        checkBomb(unpacked, packed)
+    }
+
+    /** Boyutu önceden bilinmeyen akışlarda (gz, tar.*) çıkarma sürerken çağrılır. */
+    suspend fun checkBomb(unpacked: Long, packed: Long) {
+        if (bombAsked || !Space.looksLikeBomb(unpacked, packed)) return
+        bombAsked = true
+        confirmBomb(unpacked, packed)
+    }
+
+    /** Klasörü (ve eksik üstlerini) oluşturur; bizim oluşturduklarımızı hatırlar. */
+    fun ensureDir(dir: File) {
+        if (dir.isDirectory) return
+        val missing = ArrayList<File>()
+        var d: File? = dir
+        while (d != null && !d.exists()) {
+            missing.add(d)
+            d = d.parentFile
+        }
+        if (!dir.mkdirs() && !dir.isDirectory) throw IOException("Klasör oluşturulamadı: ${dir.name}")
+        madeDirs.addAll(missing)
+    }
+
+    /** İptal/hata sonrası: bu işin açtığı ve boş kalan klasörleri kaldır. */
+    fun removeEmptyDirs() {
+        for (d in madeDirs.sortedByDescending { it.path.length }) d.delete() // dolu klasörde başarısız olur
+    }
 }
 
 internal class DestResolver(
     private val dest: File,
     private val overwrite: OverwriteMode,
     stripPrefix: String,
-    private val selection: List<String>?,
+    entries: List<String>?,
     private val ctx: TaskContext,
-) : TargetResolver {
-    private val destCanon: String = dest.canonicalPath
+    /** Üzerine yazılamayacak dosyalar: açılmakta olan arşivin kendisi ve ciltleri. */
+    protectedFiles: List<File> = emptyList(),
+) : TargetResolver(dest) {
+    private val selection = EntrySelection(entries)
     private val prefix: String = normEntryPath(stripPrefix).let { if (it.isEmpty()) "" else "$it/" }
     private val cache = HashMap<String, File?>()
     private val claimed = HashSet<String>()
+    private val locked = protectedFiles.map { key(it) }.toHashSet()
     private var applyAll: ConflictAction? = null
     var unsafeSkipped = 0
         private set
+    /** Çakışmada atlanan ya da klasörle çakıştığı için yazılamayan dosyalar. */
+    var skipped = 0
+        private set
+
+    /** Android depolaması harf duyarsızdır: "A.txt" ile "a.txt" aynı dosyaya yazardı. */
+    private fun key(f: File) = f.absolutePath.lowercase(Locale.ROOT)
+
+    override suspend fun confirmBomb(unpacked: Long, packed: Long) {
+        val go = ctx.askConfirm(
+            "Bu arşiv şüpheli",
+            "${formatBytes(packed, true)} boyutunda ama açılınca ${formatBytes(unpacked, true)} ve üzeri yer kaplıyor. " +
+                "Telefonu doldurmak için hazırlanmış olabilir. Kaynağına güvenmiyorsan vazgeç.",
+            "Yine de aç",
+        )
+        if (!go) throw cancelled()
+    }
 
     override suspend fun target(entryPath: String, isDir: Boolean): File? {
         val key = (if (isDir) "D:" else "F:") + entryPath
@@ -240,29 +294,22 @@ internal class DestResolver(
 
     private suspend fun compute(entryPath: String, isDir: Boolean): File? {
         val path = normEntryPath(entryPath)
-        if (path.isEmpty() || !isSelected(path, selection)) return null
+        if (path.isEmpty() || path !in selection) return null
         var rel = path
         if (prefix.isNotEmpty()) {
             if (rel.startsWith(prefix)) rel = rel.substring(prefix.length)
             else if (rel == prefix.trimEnd('/')) return null
         }
         if (rel.isEmpty()) return null
-        // zip-slip: ".." içeren ya da hedef dışına çıkan yollar atlanır
-        val parts = rel.split('/').filter { it.isNotEmpty() && it != "." }
-        if (parts.isEmpty() || parts.any { it == ".." }) {
-            unsafeSkipped++
-            return null
-        }
-        val safeRel = parts.joinToString("/") { sanitizeName(it) }
-        var f = File(dest, safeRel)
-        val canon = try { f.canonicalPath } catch (_: IOException) { f.absolutePath }
-        if (!canon.startsWith(destCanon + File.separator)) {
-            unsafeSkipped++
+        val f = SafePath.relative(rel)?.let { SafePath.resolve(dest, it) }
+        if (f == null) {
+            if (!isDir) unsafeSkipped++
             return null
         }
         if (isDir) return f
-        val claimKey = f.absolutePath
-        if (!f.exists() && claimed.add(claimKey)) return f
+        val taken = !claimed.add(key(f))
+        val isLocked = key(f) in locked
+        if (!taken && !isLocked && !Trees.present(f)) return f
         val action = applyAll ?: when (overwrite) {
             OverwriteMode.OVERWRITE -> ConflictAction.OVERWRITE
             OverwriteMode.SKIP -> ConflictAction.SKIP
@@ -274,53 +321,52 @@ internal class DestResolver(
             }
         }
         return when (action) {
-            ConflictAction.OVERWRITE -> {
-                if (f.isDirectory) null else { claimed.add(claimKey); f }
+            ConflictAction.OVERWRITE -> when {
+                isLocked -> renamed(f)
+                f.isDirectory -> { skipped++; null }
+                else -> f
             }
-            ConflictAction.SKIP -> null
-            ConflictAction.RENAME -> {
-                val parent = f.parentFile ?: dest
-                var u = uniqueFile(parent, f.name)
-                var n = 2
-                while (!claimed.add(u.absolutePath)) {
-                    u = uniqueFile(parent, "$n-" + f.name)
-                    n++
-                }
-                u
-            }
+            ConflictAction.SKIP -> { skipped++; null }
+            ConflictAction.RENAME -> renamed(f)
             ConflictAction.CANCEL -> throw cancelled()
         }
     }
+
+    private fun renamed(f: File): File =
+        uniqueFile(f.parentFile ?: dest, f.name) { key(it) in claimed }.also { claimed.add(key(it)) }
 }
 
 /** Tek girdiyi sabit dosyaya çıkaran çözücü (önizleme önbelleği için). */
-internal class SingleResolver(private val entryPath: String, private val out: File) : TargetResolver {
+internal class SingleResolver(entryPath: String, private val out: File) : TargetResolver(out.parentFile ?: out) {
     private val want = normEntryPath(entryPath)
     override suspend fun target(entryPath: String, isDir: Boolean): File? =
         if (!isDir && normEntryPath(entryPath) == want) out else null
+    override suspend fun confirmBomb(unpacked: Long, packed: Long): Unit =
+        throw IOException("Bu dosya açılınca aşırı büyüyor; önizleme yerine çıkarmayı kullan")
 }
 
 /** Önizleme gibi arka plan işleri için sessiz bağlam. */
-internal class SilentContext(private val job: Job?) : TaskContext {
+internal class SilentContext(private val cancelled: () -> Boolean) : TaskContext {
+    constructor(job: Job?) : this({ job?.isCancelled == true })
+    constructor(parent: TaskContext) : this({ parent.isCancelled })
+
     override fun progress(done: Long, total: Long, current: String) {}
-    override val isCancelled: Boolean get() = job?.isCancelled == true
+    override val isCancelled: Boolean get() = cancelled()
     override suspend fun askConflict(name: String, isDir: Boolean): ConflictDecision =
         ConflictDecision(ConflictAction.OVERWRITE, true)
     override suspend fun askPassword(archiveName: String, wrongBefore: Boolean): String? = null
     override fun note(message: String) {}
 }
 
-/** Bir dosyanın çıkarılması bitince: geçici dosyayı hedefe taşı, tarihi koru. */
+/** Bir dosyanın çıkarılması bitince: geçici dosyayı tek adımda hedefin yerine koy, tarihi koru. */
 internal fun commitPart(tmp: File, target: File, modified: Long) {
-    if (target.exists()) target.delete()
-    if (!tmp.renameTo(target)) {
-        tmp.inputStream().use { i -> target.outputStream().use { o -> i.copyTo(o, BUF_SIZE) } }
-        tmp.delete()
-    }
-    if (modified > 0) target.setLastModified(modified)
+    if (modified > 0) tmp.setLastModified(modified)
+    CopyEngine.moveOver(tmp, target)
+    TempFiles.release(tmp)
 }
 
-internal fun partFileFor(target: File): File = File(target.parentFile, target.name + PART_SUFFIX)
+/** [target] için geçici dosya: aynı klasörde (yeniden adlandırma atomik olsun), günlüğe kayıtlı. */
+internal fun partFileFor(target: File): File = TempFiles.create(target.absoluteFile.parentFile ?: File("/"))
 
 /** Klasör tarihlerini en derinden başlayarak uygular. */
 internal fun applyDirTimes(dirTimes: Map<File, Long>) {

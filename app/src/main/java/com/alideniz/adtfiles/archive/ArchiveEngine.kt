@@ -2,16 +2,25 @@ package com.alideniz.adtfiles.archive
 
 import android.content.Context
 import android.util.Log
+import com.alideniz.adtfiles.core.Names
+import com.alideniz.adtfiles.core.SafePath
+import com.alideniz.adtfiles.core.Space
+import com.alideniz.adtfiles.core.TempFiles
+import com.alideniz.adtfiles.core.Trees
 import com.alideniz.adtfiles.ops.ConflictAction
+import com.alideniz.adtfiles.ops.CopyEngine
 import com.alideniz.adtfiles.ops.TaskContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.sf.sevenzipjbinding.SevenZip
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * ADT Files arşiv motoru. Okuma: 7-Zip-JBinding (7z, zip, rar, rar5, iso…), zip4j (karakter kodlamalı /
@@ -199,16 +208,34 @@ object ArchiveEngine {
     suspend fun extract(archivePath: String, opts: ExtractOptions, ctx: TaskContext): Int = withContext(Dispatchers.IO) {
         checkExists(archivePath)
         val dest = File(opts.destDir)
-        if (!dest.isDirectory && !dest.mkdirs()) throw IOException("Hedef klasör oluşturulamadı: ${dest.path}")
-        val resolver = DestResolver(dest, opts.overwrite, opts.stripPrefix, opts.entries, ctx)
+        val volumes = Volumes.allVolumeFiles(archivePath)
+        val resolver = DestResolver(dest, opts.overwrite, opts.stripPrefix, opts.entries, ctx, protectedFiles = volumes)
         val done = HashSet<String>()
         var count = 0
-        passwordLoop(archivePath, opts.password, ctx) { pw ->
-            count += extractCore(archivePath, opts.charset, pw, resolver, ctx, done)
+        try {
+            resolver.ensureDir(dest)
+            passwordLoop(archivePath, opts.password, ctx) { pw ->
+                try {
+                    count += extractCore(archivePath, opts.charset, pw, resolver, ctx, done)
+                } catch (e: Throwable) {
+                    count = done.size
+                    throw e
+                }
+            }
+        } catch (e: Throwable) {
+            resolver.removeEmptyDirs()
+            if (count > 0) ctx.note("$count dosya tamamlanmıştı, yerinde bırakıldı")
+            throw e
         }
         if (resolver.unsafeSkipped > 0) ctx.note("${resolver.unsafeSkipped} güvensiz yol (../) atlandı")
-        if (opts.deleteArchive) {
-            for (f in Volumes.allVolumeFiles(archivePath)) deleteQuietly(f)
+        if (resolver.skipped > 0) ctx.note("${resolver.skipped} dosya atlandı")
+        if (opts.deleteArchive && opts.entries == null) {
+            // Arşivde olup diske çıkmayan bir şey varsa arşiv o verinin tek kopyasıdır.
+            if (resolver.unsafeSkipped > 0 || resolver.skipped > 0 || resolver.linksSkipped > 0 || count == 0) {
+                ctx.note("Her şey çıkarılmadığı için arşiv silinmedi")
+            } else {
+                for (f in volumes) deleteQuietly(f)
+            }
         }
         count
     }
@@ -219,7 +246,7 @@ object ArchiveEngine {
             val a = File(archivePath)
             val key = md5Hex("${a.absolutePath}|${a.length()}|${a.lastModified()}|${normEntryPath(entryPath)}")
             val dir = File(File(context.cacheDir, "archive_view"), key)
-            val out = File(dir, sanitizeName(nameOf(normEntryPath(entryPath)).ifEmpty { "dosya" }))
+            val out = File(dir, SafePath.sanitizeName(nameOf(normEntryPath(entryPath)).ifEmpty { "dosya" }))
             if (out.isFile) return@withContext out
             if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Önbellek klasörü oluşturulamadı")
             val ctx = SilentContext(coroutineContext[Job])
@@ -244,50 +271,146 @@ object ArchiveEngine {
 
     suspend fun create(sources: List<String>, outPath: String, opts: CompressOptions, ctx: TaskContext): String = withContext(Dispatchers.IO) {
         if (sources.isEmpty()) throw IOException("Sıkıştırılacak öğe yok")
-        val outFile = File(outPath)
+        val outFile = File(outPath).absoluteFile
         val dir = outFile.parentFile ?: throw IOException("Geçersiz hedef")
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Hedef klasör oluşturulamadı")
         val ext = opts.type.ext
+        val each = (opts.separateArchives || !opts.type.multiFile) && sources.size > 1
         val results = ArrayList<String>()
-        if ((opts.separateArchives || !opts.type.multiFile) && sources.size > 1) {
+        if (each) {
             for (s in sources) {
                 ctx.ensureActive()
                 val sf = File(s)
                 val stem = if (!opts.type.multiFile || sf.isDirectory) sf.name else sf.nameWithoutExtension.ifEmpty { sf.name }
-                val target = uniqueFile(dir, "$stem.$ext")
-                results.add(createOne(listOf(s), target.path, opts, ctx))
+                results.add(createOne(listOf(s), freeArchiveName(dir, stem, ext, opts), opts, ctx))
             }
         } else {
-            results.add(createOne(sources, outPath, opts, ctx))
-        }
-        if (opts.deleteSource) {
-            for (s in sources) deleteQuietly(File(s))
+            results.add(createOne(sources, resolveOutput(outFile, opts, ctx), opts, ctx))
         }
         results.first()
     }
 
-    private fun createOne(sources: List<String>, outPath: String, opts: CompressOptions, ctx: TaskContext): String {
-        val created = ArrayList<File>()
-        val outFile = File(outPath)
-        try {
-            if (!opts.type.multiFile) {
-                return TarBackend.compressSingle(File(sources.first()), outPath, TarBackend.compOf(opts.type), opts.level, ctx, created)
-            }
-            val outAbs = outFile.absolutePath
-            val items = collectSources(sources).filter {
-                val p = it.file.absolutePath
-                p != outAbs && !(p.startsWith("$outAbs.") && Volumes.isNumberedPart(it.file.name))
-            }
-            if (items.isEmpty()) throw IOException("Sıkıştırılacak öğe yok")
-            return when (opts.type) {
-                ArchiveType.SEVEN_Z -> SevenZipBackend.create7z(items, outPath, opts, ctx, created)
-                ArchiveType.ZIP -> ZipBackend.create(items, outPath, opts, ctx, created)
-                else -> TarBackend.createTar(items, outPath, TarBackend.compOf(opts.type), opts.level, ctx, created)
-            }
-        } catch (t: Throwable) {
-            for (f in created) deleteQuietly(f)
-            throw t
+    /** Bu adla yazılacak arşivin yerini alacağı dosyalar: aynı adlı arşiv ve onun parçaları. */
+    private fun outputClash(out: File, opts: CompressOptions): List<File> {
+        val split7z = opts.type == ArchiveType.SEVEN_Z && opts.volumeSize > 0
+        val rx = when {
+            split7z -> Regex(Regex.escape(out.name) + """\.\d{3,}""", RegexOption.IGNORE_CASE)
+            // Yanında eski bir x.z01 duran x.zip bölünmüş sanılıp açılamazdı.
+            opts.type == ArchiveType.ZIP -> Regex(Regex.escape(out.nameWithoutExtension) + """\.z\d{2,3}""", RegexOption.IGNORE_CASE)
+            else -> null
         }
+        val parts = if (rx == null) emptyList() else out.parentFile?.listFiles { f -> rx.matches(f.name) }?.sortedBy { it.name }.orEmpty()
+        return (if (!split7z && Trees.present(out)) listOf(out) else emptyList()) + parts
+    }
+
+    private fun freeArchiveName(dir: File, stem: String, ext: String, opts: CompressOptions): File =
+        File(dir, Names.unique(stem, true) { outputClash(File(dir, "$it.$ext"), opts).isNotEmpty() } + "." + ext)
+
+    private suspend fun resolveOutput(out: File, opts: CompressOptions, ctx: TaskContext): File {
+        val clash = outputClash(out, opts)
+        if (clash.isEmpty()) return out
+        return when (ctx.askConflict(clash.first().name, clash.first().isDirectory).action) {
+            ConflictAction.OVERWRITE ->
+                if (clash.any { it.isDirectory }) throw IOException("“${out.name}” adında bir klasör var; başka bir ad seç") else out
+            ConflictAction.RENAME -> {
+                val ext = opts.type.ext
+                freeArchiveName(out.parentFile ?: throw IOException("Geçersiz hedef"), out.name.removeSuffix(".$ext"), ext, opts)
+            }
+            else -> throw cancelled()
+        }
+    }
+
+    /**
+     * Arşivi önce gizli bir geçici klasörde oluşturur; tamamlanıp doğrulanmadan hedefte hiçbir şey
+     * değişmez. İptal ya da hatada yalnızca geçici klasör silinir, aynı adlı eski arşive dokunulmaz.
+     */
+    private suspend fun createOne(sources: List<String>, out: File, opts: CompressOptions, ctx: TaskContext): String {
+        val dir = out.parentFile ?: throw IOException("Geçersiz hedef")
+        val single = !opts.type.multiFile
+        val replaced = outputClash(out, opts)
+        val list = collectSources(sources, ctx = ctx)
+        // Var olan arşivin üzerine yazılıyorsa eskisi yeni arşivin içine girmesin.
+        val replacedPaths = replaced.map { it.absolutePath }.toHashSet()
+        val items = list.items.filter { it.file.absolutePath !in replacedPaths }
+        if (items.isEmpty()) throw IOException("Sıkıştırılacak öğe yok")
+        if (opts.level <= 0) Space.require(dir, items.sumOf { it.size })
+
+        val stage = TempFiles.createDir(dir)
+        try {
+            val staged = File(stage, out.name).path
+            val made = when {
+                single -> TarBackend.compressSingle(File(sources.first()), staged, TarBackend.compOf(opts.type), opts.level, ctx)
+                opts.type == ArchiveType.SEVEN_Z -> SevenZipBackend.create7z(items, staged, opts, ctx)
+                opts.type == ArchiveType.ZIP -> ZipBackend.create(items, staged, opts, ctx)
+                else -> TarBackend.createTar(items, staged, TarBackend.compOf(opts.type), opts.level, ctx)
+            }
+            verifyCreated(made, items, single, opts, full = opts.deleteSource, ctx = ctx)
+            ctx.ensureActive()
+
+            val outputs = stage.listFiles()?.sortedBy { it.name }.orEmpty()
+            if (outputs.isEmpty()) throw IOException("Arşiv oluşturulamadı")
+            for (f in outputs) CopyEngine.moveOver(f, File(dir, f.name))
+            // Üzerine yazılan eski bölünmüş arşivin artık karşılığı olmayan parçaları
+            val names = outputs.map { it.name }.toHashSet()
+            for (f in replaced) if (f.name !in names) deleteQuietly(f)
+        } finally {
+            TempFiles.release(stage)
+        }
+        if (list.unreadable > 0) ctx.note("${list.unreadable} klasör okunamadı, arşive girmedi")
+        if (list.links > 0) ctx.note("${list.links} bağlantı (link) arşive girmedi")
+        if (opts.deleteSource) deleteSources(items, ctx)
+        return File(dir, if (opts.volumeSize > 0 && opts.type == ArchiveType.SEVEN_Z) out.name + ".001" else out.name).path
+    }
+
+    /**
+     * Oluşan arşiv kaynakların tamamını içeriyor mu? [full] ise (kaynak silinecekse) her dosya
+     * baştan sona açılıp denetlenir; değilse içindekiler listesi ve boyutlar karşılaştırılır.
+     */
+    private suspend fun verifyCreated(
+        path: String, items: List<SourceItem>, single: Boolean, opts: CompressOptions, full: Boolean, ctx: TaskContext,
+    ) {
+        fun fail(why: String): Nothing = throw IOException("Arşiv doğrulanamadı ($why); kaynaklar olduğu gibi duruyor")
+        ctx.progress(0, 0, "Doğrulanıyor…")
+        val pw = opts.password?.takeIf { it.isNotEmpty() }
+        if (single) {
+            if (full && !TarBackend.sameContent(File(path), TarBackend.compOf(opts.type), items.first().file, ctx)) fail("içerik farklı")
+            return
+        }
+        val kind = TarBackend.Kind(true, if (opts.type == ArchiveType.SEVEN_Z || opts.type == ArchiveType.ZIP) Comp.NONE else TarBackend.compOf(opts.type), 0)
+        val info = when (opts.type) {
+            ArchiveType.SEVEN_Z -> SevenZipBackend.open(path, pw, baseName(path))
+            ArchiveType.ZIP -> ZipBackend.open(path, null)
+            else -> TarBackend.open(path, kind)
+        }
+        val inside = HashMap<String, Long>()
+        for (e in info.entries) if (!e.isDir) inside[e.path] = e.size
+        for (i in items) {
+            if (i.isDir) continue
+            val size = inside[normEntryPath(i.entryPath)] ?: fail("“${i.file.name}” eksik")
+            if (size != i.size) fail("“${i.file.name}” bu sırada değişti")
+        }
+        if (!full) return
+        val t = when (opts.type) {
+            ArchiveType.SEVEN_Z -> SevenZipBackend.test(path, pw, ctx, baseName(path))
+            ArchiveType.ZIP -> ZipBackend.test(path, pw, null, ctx)
+            else -> TarBackend.test(path, kind, ctx)
+        }
+        if (!t.ok) fail(t.errors.firstOrNull() ?: "test başarısız")
+    }
+
+    /**
+     * Yalnızca arşive gerçekten giren dosyaları siler: bu sırada değişen dosyaya ve arşive girmeyen
+     * (sonradan eklenen, okunamayan) hiçbir şeye dokunmaz; boş kalan klasörleri kaldırır.
+     */
+    private fun deleteSources(items: List<SourceItem>, ctx: TaskContext) {
+        var kept = 0
+        for (i in items) {
+            if (i.isDir) continue
+            val same = i.file.length() == i.size && i.file.lastModified() == i.modified
+            if (!same || !i.file.delete()) kept++
+        }
+        for (i in items.asReversed()) if (i.isDir) i.file.delete()
+        if (kept > 0) ctx.note("$kept kaynak silinmedi (değişmiş ya da silinemiyor)")
     }
 
     // ------------------------------------------------------------------ düzenleme
@@ -296,6 +419,12 @@ object ArchiveEngine {
         object Seven : EditRoute()
         data class Tar(val kind: TarBackend.Kind) : EditRoute()
     }
+
+    private val editLocks = ConcurrentHashMap<String, Mutex>()
+
+    /** Aynı arşive aynı anda iki düzenleme biri ötekinin sonucunu ezmesin: sıraya girerler. */
+    private suspend fun <T> editing(path: String, block: suspend () -> T): T =
+        editLocks.getOrPut(File(path).absolutePath) { Mutex() }.withLock { block() }
 
     private fun editRoute(path: String): EditRoute {
         checkExists(path)
@@ -353,115 +482,127 @@ object ArchiveEngine {
 
     suspend fun addFiles(archivePath: String, sources: List<String>, destDirInArchive: String, password: String?, ctx: TaskContext): Unit =
         withContext(Dispatchers.IO) {
-            val route = editRoute(archivePath)
-            val items = collectSources(sources, destDirInArchive).filter { it.file.absolutePath != File(archivePath).absolutePath }
-            if (items.isEmpty()) return@withContext
-            when (route) {
-                is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                    SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+            editing(archivePath) {
+                val route = editRoute(archivePath)
+                val list = collectSources(sources, destDirInArchive, ctx)
+                val items = list.items.filter { it.file.absolutePath != File(archivePath).absolutePath }
+                if (items.isEmpty()) return@editing
+                if (list.unreadable > 0) ctx.note("${list.unreadable} klasör okunamadı, arşive girmedi")
+                if (list.links > 0) ctx.note("${list.links} bağlantı (link) arşive girmedi")
+                when (route) {
+                    is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
+                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                            val files = raw.filter { !it.isDir }.map { it.path }.toHashSet()
+                            val (adds, overwritten) = planAdditions(items, files, dirSet(raw), ctx)
+                            if (adds.isEmpty()) return@update null
+                            val plan = ArrayList<SevenZipBackend.Upd>()
+                            for (e in raw) if (e.isDir || e.path !in overwritten) plan.add(SevenZipBackend.Upd.Keep(e.index))
+                            for ((s, p) in adds) {
+                                plan.add(
+                                    if (s.isDir) SevenZipBackend.Upd.NewDir(p, s.modified)
+                                    else SevenZipBackend.Upd.NewFile(p, s.file)
+                                )
+                            }
+                            plan
+                        }
+                    }
+                    is EditRoute.Tar -> {
+                        val raw = TarBackend.listRaw(archivePath, route.kind, ctx)
                         val files = raw.filter { !it.isDir }.map { it.path }.toHashSet()
                         val (adds, overwritten) = planAdditions(items, files, dirSet(raw), ctx)
-                        if (adds.isEmpty()) return@update null
-                        val plan = ArrayList<SevenZipBackend.Upd>()
-                        for (e in raw) if (e.isDir || e.path !in overwritten) plan.add(SevenZipBackend.Upd.Keep(e.index))
-                        for ((s, p) in adds) {
-                            plan.add(
-                                if (s.isDir) SevenZipBackend.Upd.NewDir(p, s.modified)
-                                else SevenZipBackend.Upd.NewFile(p, s.file)
-                            )
-                        }
-                        plan
+                        if (adds.isEmpty()) return@editing
+                        TarBackend.rewrite(
+                            archivePath, route.kind,
+                            TarBackend.EditPlan(delete = { it in overwritten }, additions = adds), ctx,
+                        )
                     }
-                }
-                is EditRoute.Tar -> {
-                    val raw = TarBackend.listRaw(archivePath, route.kind, ctx)
-                    val files = raw.filter { !it.isDir }.map { it.path }.toHashSet()
-                    val (adds, overwritten) = planAdditions(items, files, dirSet(raw), ctx)
-                    if (adds.isEmpty()) return@withContext
-                    TarBackend.rewrite(
-                        archivePath, route.kind,
-                        TarBackend.EditPlan(delete = { it in overwritten }, additions = adds), ctx,
-                    )
                 }
             }
         }
 
     suspend fun deleteEntries(archivePath: String, entryPaths: List<String>, password: String?, ctx: TaskContext): Unit =
         withContext(Dispatchers.IO) {
-            if (entryPaths.isEmpty()) return@withContext
-            val sel = entryPaths.map { normEntryPath(it) }.filter { it.isNotEmpty() }
-            if (sel.isEmpty()) return@withContext
-            when (val route = editRoute(archivePath)) {
-                is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                    SevenZipBackend.update(archivePath, pw, ctx) { raw ->
-                        val keep = raw.filter { !isSelected(it.path, sel) }
-                        if (keep.size == raw.size) null else keep.map { SevenZipBackend.Upd.Keep(it.index) }
+            editing(archivePath) {
+                if (entryPaths.isEmpty()) return@editing
+                val paths = entryPaths.map { normEntryPath(it) }.filter { it.isNotEmpty() }
+                if (paths.isEmpty()) return@editing
+                val sel = EntrySelection(paths)
+                when (val route = editRoute(archivePath)) {
+                    is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
+                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                            val keep = raw.filter { it.path !in sel }
+                            if (keep.size == raw.size) null else keep.map { SevenZipBackend.Upd.Keep(it.index) }
+                        }
                     }
+                    is EditRoute.Tar -> TarBackend.rewrite(archivePath, route.kind, TarBackend.EditPlan(delete = { it in sel }), ctx)
                 }
-                is EditRoute.Tar -> TarBackend.rewrite(archivePath, route.kind, TarBackend.EditPlan(delete = { isSelected(it, sel) }), ctx)
             }
         }
 
     suspend fun renameEntry(archivePath: String, entryPath: String, newName: String, password: String?, ctx: TaskContext): Unit =
         withContext(Dispatchers.IO) {
-            val old = normEntryPath(entryPath)
-            val clean = newName.trim()
-            if (old.isEmpty() || clean.isEmpty() || clean.contains('/') || clean.contains('\\') || clean == "." || clean == "..") {
-                throw IOException("Geçersiz ad")
-            }
-            val parent = parentOf(old)
-            val newPath = if (parent.isEmpty()) clean else "$parent/$clean"
-            if (newPath == old) return@withContext
-            val mapPath: (String) -> String? = { p ->
-                when {
-                    p == old -> newPath
-                    p.startsWith("$old/") -> newPath + p.substring(old.length)
-                    else -> null
+            editing(archivePath) {
+                val old = normEntryPath(entryPath)
+                val clean = newName.trim()
+                if (old.isEmpty() || clean.isEmpty() || clean.contains('/') || clean.contains('\\') || clean == "." || clean == "..") {
+                    throw IOException("Geçersiz ad")
                 }
-            }
-            fun checkClash(paths: Collection<String>) {
-                if (paths.any { it == newPath || it.startsWith("$newPath/") }) throw IOException("Bu adda bir öğe zaten var")
-            }
-            when (val route = editRoute(archivePath)) {
-                is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                    SevenZipBackend.update(archivePath, pw, ctx) { raw ->
-                        checkClash(synthesizeDirs(raw).map { it.path })
-                        var any = false
-                        val plan = raw.map { e ->
-                            val np = mapPath(e.path)
-                            if (np != null) {
-                                any = true
-                                SevenZipBackend.Upd.Rename(e.index, np)
-                            } else SevenZipBackend.Upd.Keep(e.index)
-                        }
-                        if (any) plan else null
+                val parent = parentOf(old)
+                val newPath = if (parent.isEmpty()) clean else "$parent/$clean"
+                if (newPath == old) return@editing
+                val mapPath: (String) -> String? = { p ->
+                    when {
+                        p == old -> newPath
+                        p.startsWith("$old/") -> newPath + p.substring(old.length)
+                        else -> null
                     }
                 }
-                is EditRoute.Tar -> {
-                    val raw = TarBackend.listRaw(archivePath, route.kind, ctx)
-                    checkClash(synthesizeDirs(raw).map { it.path })
-                    TarBackend.rewrite(archivePath, route.kind, TarBackend.EditPlan(rename = mapPath), ctx)
+                fun checkClash(paths: Collection<String>) {
+                    if (paths.any { it == newPath || it.startsWith("$newPath/") }) throw IOException("Bu adda bir öğe zaten var")
+                }
+                when (val route = editRoute(archivePath)) {
+                    is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
+                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                            checkClash(synthesizeDirs(raw).map { it.path })
+                            var any = false
+                            val plan = raw.map { e ->
+                                val np = mapPath(e.path)
+                                if (np != null) {
+                                    any = true
+                                    SevenZipBackend.Upd.Rename(e.index, np)
+                                } else SevenZipBackend.Upd.Keep(e.index)
+                            }
+                            if (any) plan else null
+                        }
+                    }
+                    is EditRoute.Tar -> {
+                        val raw = TarBackend.listRaw(archivePath, route.kind, ctx)
+                        checkClash(synthesizeDirs(raw).map { it.path })
+                        TarBackend.rewrite(archivePath, route.kind, TarBackend.EditPlan(rename = mapPath), ctx)
+                    }
                 }
             }
         }
 
     suspend fun createFolder(archivePath: String, dirPathInArchive: String, password: String?, ctx: TaskContext): Unit =
         withContext(Dispatchers.IO) {
-            val p = normEntryPath(dirPathInArchive)
-            if (p.isEmpty() || p.split('/').any { it == ".." || it == "." }) throw IOException("Geçersiz klasör adı")
-            when (val route = editRoute(archivePath)) {
-                is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                    SevenZipBackend.update(archivePath, pw, ctx) { raw ->
-                        val all = synthesizeDirs(raw).map { it.path }.toHashSet()
-                        if (p in all) null
-                        else raw.map<ArchiveEntry, SevenZipBackend.Upd> { SevenZipBackend.Upd.Keep(it.index) } +
-                            SevenZipBackend.Upd.NewDir(p, System.currentTimeMillis())
+            editing(archivePath) {
+                val p = normEntryPath(dirPathInArchive)
+                if (p.isEmpty() || p.split('/').any { it == ".." || it == "." }) throw IOException("Geçersiz klasör adı")
+                when (val route = editRoute(archivePath)) {
+                    is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
+                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                            val all = synthesizeDirs(raw).map { it.path }.toHashSet()
+                            if (p in all) null
+                            else raw.map<ArchiveEntry, SevenZipBackend.Upd> { SevenZipBackend.Upd.Keep(it.index) } +
+                                SevenZipBackend.Upd.NewDir(p, System.currentTimeMillis())
+                        }
                     }
-                }
-                is EditRoute.Tar -> {
-                    val raw = TarBackend.listRaw(archivePath, route.kind, ctx)
-                    if (synthesizeDirs(raw).any { it.path == p }) return@withContext
-                    TarBackend.rewrite(archivePath, route.kind, TarBackend.EditPlan(newDirs = listOf(p)), ctx)
+                    is EditRoute.Tar -> {
+                        val raw = TarBackend.listRaw(archivePath, route.kind, ctx)
+                        if (synthesizeDirs(raw).any { it.path == p }) return@editing
+                        TarBackend.rewrite(archivePath, route.kind, TarBackend.EditPlan(newDirs = listOf(p)), ctx)
+                    }
                 }
             }
         }

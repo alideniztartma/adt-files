@@ -9,10 +9,19 @@ import coil.decode.ImageDecoderDecoder
 import coil.decode.SvgDecoder
 import coil.decode.VideoFrameDecoder
 import coil.memory.MemoryCache
+import com.alideniz.adtfiles.core.TempFiles
+import com.alideniz.adtfiles.core.Trees
 import com.alideniz.adtfiles.data.FileRepo
 import com.alideniz.adtfiles.data.Prefs
+import com.alideniz.adtfiles.data.TrashStore
 import com.alideniz.adtfiles.ops.ApkIconFetcher
+import com.alideniz.adtfiles.ops.FileOps
 import com.alideniz.adtfiles.ops.TaskManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.File
 
 class AdtFilesApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
@@ -22,6 +31,27 @@ class AdtFilesApp : Application(), ImageLoaderFactory {
         com.alideniz.adtfiles.data.Saf.init(this)
         runCatching { com.alideniz.adtfiles.archive.ArchiveEngine.init(this) }
         TaskManager.init(this)
+        TempFiles.init(File(filesDir, "yarim_kalanlar.txt"))
+        cleanUp()
+    }
+
+    /** Açılışta, arayüzü bekletmeden: yarım kalmış işlerin artıkları, süresi dolan çöp, eski önizlemeler. */
+    private fun cleanUp() {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { TempFiles.sweep() }
+            runCatching {
+                // Arşivden açılan dosyalar (şifreli arşivlerinkiler dahil) önbellekte açık hâlde durur.
+                val old = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+                for (name in listOf("archive_view", "saf_view", "incoming", "shared")) {
+                    File(cacheDir, name).listFiles()?.forEach { if (it.lastModified() < old) Trees.delete(it) }
+                }
+            }
+            runCatching {
+                if (FileOps.hasAllFilesAccess(this@AdtFilesApp)) {
+                    TrashStore.purgeExpired(FileRepo.volumes(this@AdtFilesApp).map { it.path })
+                }
+            }
+        }
     }
 
     override fun newImageLoader(): ImageLoader =

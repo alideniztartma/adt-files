@@ -8,7 +8,11 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import com.alideniz.adtfiles.core.Names
+import com.alideniz.adtfiles.core.TempFiles
+import com.alideniz.adtfiles.core.Trees
 import com.alideniz.adtfiles.ops.ConflictAction
+import com.alideniz.adtfiles.ops.CopyEngine
 import com.alideniz.adtfiles.ops.OverwriteMode
 import com.alideniz.adtfiles.ops.TaskContext
 import kotlinx.coroutines.CancellationException
@@ -212,15 +216,6 @@ object Saf {
         return "${norm(parent)}/$created"
     }
 
-    /** Hedefe yazma akışı; restricted ise belge oluşturur (varsa üzerine yazar). Gerçek yolu da döner. */
-    fun openOutput(path: String): Pair<String, OutputStream> {
-        if (!isRestricted(path)) return path to FileOutputStream(path)
-        val p = norm(path)
-        val target = if (exists(p)) p else createDoc(p.substringBeforeLast('/'), p.substringAfterLast('/'), false)
-        val os = app.contentResolver.openOutputStream(docUriOrThrow(target), "wt") ?: throw IOException("Yazılamadı: $p")
-        return target to os
-    }
-
     // ------------------------------------------------------------ işlemler
 
     fun mkdir(parent: String, name: String): Result<String> = runCatching {
@@ -245,34 +240,49 @@ object Saf {
         runCatching { DocumentsContract.deleteDocument(app.contentResolver, docUriOrThrow(path)) }.getOrDefault(false)
 
     /** Kopyala/taşı için genel ağaç gezgini: kaynak ya da hedef SAF olabilir. */
-    private fun isDirAny(path: String) = if (isRestricted(path)) isDirectory(path) else File(path).isDirectory
-    private fun existsAny(path: String) = if (isRestricted(path)) exists(path) else File(path).exists()
+    private fun isDirAny(path: String) = if (isRestricted(path)) isDirectory(path) else Trees.isRealDir(File(path))
+    private fun existsAny(path: String) = if (isRestricted(path)) exists(path) else Trees.present(File(path))
     private fun lengthAny(path: String) = if (isRestricted(path)) (stat(path)?.size ?: 0L) else File(path).length()
+
+    /** Okunamayan klasör boş sayılmaz, hata verir: taşımada "boş kaldı" sanılıp silinirdi. */
     private fun childrenAny(path: String): List<String> =
         if (isRestricted(path)) children(path).map { "${norm(path)}/${it.name}" }
-        else File(path).listFiles()?.map { it.absolutePath } ?: emptyList()
+        else File(path).listFiles()?.map { it.absolutePath } ?: throw IOException("Klasör okunamadı: $path")
     private fun mkdirAny(parent: String, name: String): String =
         if (isRestricted(parent)) createDoc(parent, name, true)
         else File(parent, name).also { if (!it.isDirectory && !it.mkdirs()) throw IOException("Klasör oluşturulamadı: ${it.path}") }.absolutePath
     private fun deleteAny(path: String): Boolean =
-        if (isRestricted(path)) deleteOne(path)
-        else File(path).let { f -> if (f.isDirectory) f.deleteRecursively() else f.delete() }
+        if (isRestricted(path)) deleteOne(path) else Trees.delete(File(path)) == 0
 
     private fun sizeOf(path: String): Long =
         if (isDirAny(path)) childrenAny(path).sumOf { sizeOf(it) } else lengthAny(path)
+
+    private fun parentOf(path: String) = norm(path).substringBeforeLast('/')
+
+    private fun uniqueAny(dir: String, name: String, isDir: Boolean): String =
+        "${norm(dir)}/" + Names.unique(name, isDir) { existsAny("${norm(dir)}/$it") }
 
     /** SAF içeren kopyalama/taşıma (FileOps.copy kaynak ya da hedef kısıtlıysa buraya gelir). */
     suspend fun copy(
         sources: List<String>, destDir: String, move: Boolean, ctx: TaskContext, overwrite: OverwriteMode,
     ): Unit = withContext(Dispatchers.IO) {
+        if (!existsAny(destDir)) throw IOException("Hedef klasör yok: $destDir")
+        val dest = norm(destDir)
+        for (s in sources) {
+            val n = norm(s)
+            if ((dest == n || dest.startsWith("$n/")) && isDirAny(n)) {
+                throw IOException("“${n.substringAfterLast('/')}” klasörü kendi içine ${if (move) "taşınamaz" else "kopyalanamaz"}")
+            }
+        }
         ctx.progress(0, 0, "Hesaplanıyor…")
         val total = sources.sumOf { ctx.ensureActive(); runCatching { sizeOf(it) }.getOrDefault(0L) }
         var done = 0L
         var sticky: ConflictAction? = null
         var skipped = 0
+        var kept = 0
         val buf = ByteArray(256 * 1024)
 
-        suspend fun resolve(dir: String, name: String): String? {
+        suspend fun resolve(dir: String, name: String, isDir: Boolean): String? {
             val target = "${norm(dir)}/$name"
             if (!existsAny(target)) return target
             val action = when (overwrite) {
@@ -282,51 +292,84 @@ object Saf {
                 OverwriteMode.ASK -> sticky ?: ctx.askConflict(name, isDirAny(target)).also { if (it.applyToAll) sticky = it.action }.action
             }
             return when (action) {
-                ConflictAction.OVERWRITE -> target
-                ConflictAction.SKIP -> null
-                ConflictAction.RENAME -> {
-                    var i = 1
-                    val base = name.substringBeforeLast('.', name)
-                    val ext = if (name.contains('.')) "." + name.substringAfterLast('.') else ""
-                    var cand: String
-                    do { cand = "${norm(dir)}/$base ($i)$ext"; i++ } while (existsAny(cand))
-                    cand
+                ConflictAction.OVERWRITE -> {
+                    if (isDirAny(target) != isDir) throw IOException("“$name” adında ${if (isDir) "bir dosya" else "bir klasör"} var; üzerine yazılamaz")
+                    target
                 }
+                ConflictAction.SKIP -> null
+                ConflictAction.RENAME -> uniqueAny(dir, name, isDir)
                 ConflictAction.CANCEL -> throw CancellationException("İptal edildi")
             }
         }
 
-        suspend fun transfer(src: String, dir: String) {
-            ctx.ensureActive()
-            val name = src.trimEnd('/').substringAfterLast('/')
-            if (isDirAny(src)) {
-                val existing = "${norm(dir)}/$name"
-                val target = if (existsAny(existing) && isDirAny(existing)) existing else (resolve(dir, name) ?: run { skipped++; return })
-                val made = if (existsAny(target)) target else mkdirAny(dir, target.substringAfterLast('/'))
-                for (c in childrenAny(src)) transfer(c, made)
-                if (move && childrenAny(src).isEmpty()) deleteAny(src)
-                return
-            }
-            val target = resolve(dir, name) ?: run { skipped++; done += lengthAny(src); return }
-            if (!isRestricted(target) && File(target).isDirectory) File(target).deleteRecursively()
-            openInput(src).use { input ->
-                openOutput(target).second.use { out ->
-                    while (true) {
-                        if (ctx.isCancelled) throw CancellationException("İptal edildi")
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        ctx.progress(done, total, name)
+        /** Önce geçici ada yazar; boyut tutarsa eskisini kaldırıp yerine koyar. Yarım dosya kalmaz. */
+        fun copyOne(src: String, target: String, name: String) {
+            val dir = parentOf(target)
+            val want = target.substringAfterLast('/')
+            val length = lengthAny(src)
+            val tmpFile = if (isRestricted(dir)) null else TempFiles.create(File(dir))
+            var tmpDoc: String? = null
+            try {
+                var n = 0L
+                openInput(src).use { input ->
+                    val out: OutputStream = if (tmpFile != null) FileOutputStream(tmpFile) else {
+                        val doc = createDoc(dir, uniqueAny(dir, ".adt-$want.adtpart", false).substringAfterLast('/'), false)
+                        tmpDoc = doc
+                        app.contentResolver.openOutputStream(docUriOrThrow(doc), "wt") ?: throw IOException("Yazılamadı: $want")
+                    }
+                    out.use {
+                        while (true) {
+                            if (ctx.isCancelled) throw CancellationException("İptal edildi")
+                            val r = input.read(buf)
+                            if (r < 0) break
+                            it.write(buf, 0, r)
+                            n += r
+                            done += r
+                            ctx.progress(done, total, name)
+                        }
                     }
                 }
+                if (n < length || lengthAny(tmpFile?.path ?: tmpDoc ?: "") != n) throw IOException("Kopya doğrulanamadı: $name")
+                if (tmpFile != null) {
+                    CopyEngine.moveOver(tmpFile, File(target))
+                } else {
+                    val doc = tmpDoc ?: throw IOException("Yazılamadı: $want")
+                    if (exists(target) && !deleteOne(target)) throw IOException("Eski dosya değiştirilemedi: $want")
+                    tmpDoc = null // eskisi gitti: bundan sonra geçici belge asla silinmez
+                    rename(doc, want).getOrElse { throw IOException("“$want” yerine konamadı; “${doc.substringAfterLast('/')}” adıyla duruyor", it) }
+                }
+            } finally {
+                TempFiles.release(tmpFile)
+                tmpDoc?.let { deleteOne(it) }
             }
-            if (move) deleteAny(src)
         }
 
-        if (!existsAny(destDir)) throw IOException("Hedef klasör yok: $destDir")
-        for (s in sources) transfer(s, destDir)
+        suspend fun transfer(src: String, dir: String, forced: String? = null) {
+            ctx.ensureActive()
+            val name = norm(src).substringAfterLast('/')
+            val srcIsDir = isDirAny(src)
+            val target = forced ?: resolve(dir, name, srcIsDir) ?: run { skipped++; done += runCatching { sizeOf(src) }.getOrDefault(0L); return }
+            if (srcIsDir) {
+                val made = if (existsAny(target)) target else mkdirAny(dir, target.substringAfterLast('/'))
+                for (c in childrenAny(src)) transfer(c, made)
+                if (move && childrenAny(src).isEmpty() && !deleteAny(src)) kept++
+                return
+            }
+            copyOne(src, target, name)
+            if (move && !deleteAny(src)) kept++
+        }
+
+        for (s in sources) {
+            if (parentOf(s) == dest) {
+                if (move) continue // zaten orada
+                val name = norm(s).substringAfterLast('/')
+                transfer(s, dest, uniqueAny(dest, name, isDirAny(s)))
+            } else {
+                transfer(s, dest)
+            }
+        }
         if (skipped > 0) ctx.note("$skipped öğe atlandı")
+        if (kept > 0) ctx.note("$kept öğe kopyalandı ama kaynağı silinemedi")
     }
 
     suspend fun delete(paths: List<String>, ctx: TaskContext): Unit = withContext(Dispatchers.IO) {
@@ -336,6 +379,7 @@ object Saf {
             ctx.progress(i.toLong(), paths.size.toLong(), p.substringAfterLast('/'))
             if (!deleteAny(p)) failed++
         }
+        if (failed == paths.size && failed > 0) throw IOException("Silinemedi (erişim izni yok ya da salt okunur)")
         if (failed > 0) ctx.note("$failed öğe silinemedi")
     }
 
@@ -349,7 +393,9 @@ object Saf {
         val dir = File(app.cacheDir, "saf_view/${(path.hashCode().toLong() and 0xffffffffL)}_${st.modified}").apply { mkdirs() }
         val out = File(dir, path.substringAfterLast('/'))
         if (!out.exists() || out.length() != st.size) {
-            openInput(path).use { i -> FileOutputStream(out).use { i.copyTo(it) } }
+            val tmp = File(dir, out.name + TempFiles.SUFFIX)
+            openInput(path).use { i -> FileOutputStream(tmp).use { i.copyTo(it) } }
+            if (!tmp.renameTo(out)) throw IOException("Önbelleğe alınamadı")
         }
         out.absolutePath
     }

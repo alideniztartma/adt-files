@@ -1,5 +1,8 @@
 package com.alideniz.adtfiles.archive
 
+import com.alideniz.adtfiles.core.Space
+import com.alideniz.adtfiles.core.TempFiles
+import com.alideniz.adtfiles.ops.CopyEngine
 import com.alideniz.adtfiles.ops.TaskContext
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -207,22 +210,12 @@ internal object TarBackend {
                 val name = singleName(f, k)
                 if (done.contains(name)) return 0
                 val target = resolver.target(name, false) ?: return 0
-                target.parentFile?.mkdirs()
-                val tmp = partFileFor(target)
-                try {
-                    BufferedOutputStream(FileOutputStream(tmp), BUF_SIZE).use { out ->
-                        copyStream(s.stream, out, ctx) { ctx.progress(s.counter.count, total, name) }
-                    }
-                    commitPart(tmp, target, f.lastModified())
-                } catch (e: Throwable) {
-                    deleteQuietly(tmp)
-                    throw e
-                }
+                writeEntry(s, s.stream, target, f.lastModified(), -1L, resolver, ctx, total)
                 done.add(name)
                 return 1
             }
             val tin = TarArchiveInputStream(s.stream, "UTF-8")
-            var skippedLinks = 0
+            val seenDirs = HashSet<String>()
             while (true) {
                 ctx.ensureActive()
                 val t = tin.getNextEntry() ?: break
@@ -232,39 +225,92 @@ internal object TarBackend {
                 // Üst klasörler
                 var parent = parentOf(path0)
                 while (parent.isNotEmpty()) {
-                    resolver.target(parent, true)?.mkdirs()
+                    if (!seenDirs.add(parent)) break
+                    resolver.target(parent, true)?.let { resolver.ensureDir(it) }
                     parent = parentOf(parent)
                 }
                 if (t.isDirectory()) {
                     val d = resolver.target(path0, true) ?: continue
-                    d.mkdirs()
+                    resolver.ensureDir(d)
                     t.getModTime()?.time?.let { if (it > 0) dirTimes[d] = it }
                     continue
                 }
                 if (t.isSymbolicLink() || t.isLink()) {
-                    if (resolver.target(path0, false) != null) skippedLinks++
+                    if (resolver.target(path0, false) != null) resolver.linksSkipped++
                     continue
                 }
                 if (!t.isFile() || done.contains(path0)) continue
                 val target = resolver.target(path0, false) ?: continue
-                target.parentFile?.mkdirs()
-                val tmp = partFileFor(target)
-                try {
-                    BufferedOutputStream(FileOutputStream(tmp), BUF_SIZE).use { out ->
-                        copyStream(tin, out, ctx) { ctx.progress(s.counter.count, total, target.name) }
-                    }
-                    commitPart(tmp, target, t.getModTime()?.time ?: 0L)
-                } catch (e: Throwable) {
-                    deleteQuietly(tmp)
-                    throw e
-                }
+                writeEntry(s, tin, target, t.getModTime()?.time ?: 0L, if (t.isSparse()) -1L else t.getSize(), resolver, ctx, total)
                 done.add(path0)
                 count++
             }
-            if (skippedLinks > 0) ctx.note("$skippedLinks bağlantı (link) atlandı")
+            if (resolver.linksSkipped > 0) ctx.note("${resolver.linksSkipped} bağlantı (link) atlandı")
         }
         applyDirTimes(dirTimes)
         return count
+    }
+
+    /**
+     * Akıştaki tek dosyayı geçici dosyaya yazıp yerine koyar. tar.* ve tek dosyalık sıkıştırıcılarda
+     * açılmış toplam boyut önceden bilinmediğinden yer ve bomba denetimi yazarken yapılır.
+     */
+    private suspend fun writeEntry(
+        s: Source, input: InputStream, target: File, modified: Long, expected: Long,
+        resolver: TargetResolver, ctx: TaskContext, total: Long,
+    ) {
+        if (expected > 0) resolver.begin(expected, 0)
+        target.parentFile?.let { resolver.ensureDir(it) }
+        val tmp = partFileFor(target)
+        try {
+            var written = 0L
+            FileOutputStream(tmp).use { out ->
+                val buf = ByteArray(BUF_SIZE)
+                while (true) {
+                    ctx.ensureActive()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    written += n
+                    resolver.space.add(n.toLong())
+                    resolver.checkBomb(resolver.space.written, s.counter.count)
+                    ctx.progress(s.counter.count, total, target.name)
+                }
+            }
+            if (expected >= 0 && written != expected) throw IOException("“${target.name}” eksik çıktı: arşiv bozuk olabilir")
+            commitPart(tmp, target, modified)
+        } finally {
+            TempFiles.release(tmp)
+        }
+    }
+
+    /** [archive] açıldığında bayt bayt [original] ile aynı mı? (tek dosyalık sıkıştırıcılar) */
+    fun sameContent(archive: File, comp: Comp, original: File, ctx: TaskContext): Boolean {
+        Source(archive, comp).use { s ->
+            BufferedInputStream(FileInputStream(original), BUF_SIZE).use { o ->
+                val a = ByteArray(BUF_SIZE)
+                val b = ByteArray(BUF_SIZE)
+                while (true) {
+                    ctx.ensureActive()
+                    val n = readFully(s.stream, a)
+                    val m = readFully(o, b)
+                    if (n != m) return false
+                    if (n == 0) return true
+                    for (i in 0 until n) if (a[i] != b[i]) return false
+                    ctx.progress(s.counter.count, archive.length(), original.name)
+                }
+            }
+        }
+    }
+
+    private fun readFully(input: InputStream, buf: ByteArray): Int {
+        var n = 0
+        while (n < buf.size) {
+            val r = input.read(buf, n, buf.size - n)
+            if (r < 0) break
+            n += r
+        }
+        return n
     }
 
     fun test(path: String, k: Kind, ctx: TaskContext): TestResult {
@@ -315,13 +361,12 @@ internal object TarBackend {
         if (!s.isDir) {
             BufferedInputStream(FileInputStream(s.file), BUF_SIZE).use { input -> copyStream(input, tos, ctx, onBytes) }
         }
-        tos.closeArchiveEntry()
+        tos.closeArchiveEntry() // boyut tutmuyorsa (dosya bu sırada değiştiyse) burada hata verir
     }
 
     /** tar / tar.* oluşturur. */
-    fun createTar(items: List<SourceItem>, outPath: String, comp: Comp, level: Int, ctx: TaskContext, created: MutableList<File>): String {
+    fun createTar(items: List<SourceItem>, outPath: String, comp: Comp, level: Int, ctx: TaskContext): String {
         val outFile = File(outPath)
-        created.add(outFile)
         val total = items.sumOf { it.size }
         var doneBytes = 0L
         val fos = BufferedOutputStream(FileOutputStream(outFile), BUF_SIZE)
@@ -346,10 +391,9 @@ internal object TarBackend {
     }
 
     /** Tek dosyayı gz/bz2/xz/lz4/zst ile sıkıştırır. */
-    fun compressSingle(src: File, outPath: String, comp: Comp, level: Int, ctx: TaskContext, created: MutableList<File>): String {
+    fun compressSingle(src: File, outPath: String, comp: Comp, level: Int, ctx: TaskContext): String {
         if (src.isDirectory) throw UnsupportedArchiveException("${comp.label} yalnızca tek dosya sıkıştırır; klasör için tar.* seçin")
         val outFile = File(outPath)
-        created.add(outFile)
         val total = src.length()
         var doneBytes = 0L
         val fos = BufferedOutputStream(FileOutputStream(outFile), BUF_SIZE)
@@ -387,10 +431,11 @@ internal object TarBackend {
     fun rewrite(path: String, k: Kind, plan: EditPlan, ctx: TaskContext) {
         if (!k.tar) throw UnsupportedArchiveException("Bu arşiv düzenlenemez")
         val original = File(path)
-        val tmp = File(original.parentFile, "." + original.name + ".adttmp")
         val addBytes = plan.additions.sumOf { it.first.size }
         val total = original.length() + addBytes
-        var ok = false
+        Space.require(original.absoluteFile.parentFile ?: original, total)
+        val tmp = partFileFor(original)
+        var kept = 0
         try {
             Source(original, k.comp).use { s ->
                 val fos = BufferedOutputStream(FileOutputStream(tmp), BUF_SIZE)
@@ -404,11 +449,13 @@ internal object TarBackend {
                         val p = normEntryPath(t.getName())
                         ctx.progress(s.counter.count, total, nameOf(p))
                         if (p.isEmpty() || plan.delete(p)) continue
+                        if (t.isSparse()) throw UnsupportedArchiveException("Seyrek (sparse) dosya içeren tar düzenlenemez; önce çıkarıp yeniden sıkıştır")
                         val np = plan.rename(p)
                         if (np != null) t.setName(if (t.isDirectory()) "$np/" else np)
                         tos.putArchiveEntry(t)
                         if (t.isFile() && t.getSize() > 0) copyStream(tin, tos, ctx) {}
                         tos.closeArchiveEntry()
+                        kept++
                     }
                     for (d in plan.newDirs) {
                         val e = TarArchiveEntry("$d/")
@@ -434,18 +481,24 @@ internal object TarBackend {
                 }
             }
             ctx.ensureActive()
-            if (!original.delete() || !tmp.renameTo(original)) {
-                if (!original.exists()) {
-                    tmp.inputStream().use { i -> original.outputStream().use { o -> i.copyTo(o, BUF_SIZE) } }
-                } else throw IOException("Arşiv değiştirilemedi")
-            }
-            ok = true
+            // Yenisi baştan sona okunabiliyor ve beklenen sayıda girdi içeriyorsa eskisinin yerine geçer.
+            val want = kept + plan.newDirs.size + plan.additions.size
+            val got = try { countEntries(tmp, k.comp, ctx) } catch (e: IOException) { throw IOException("Yeni arşiv doğrulanamadı; eskisi olduğu gibi duruyor", e) }
+            if (got != want) throw IOException("Yeni arşiv doğrulanamadı; eskisi olduğu gibi duruyor")
+            CopyEngine.moveOver(tmp, original)
         } finally {
-            if (!ok || tmp.exists()) deleteQuietly(tmp)
+            TempFiles.release(tmp)
         }
     }
 
-    /** Ekleme çakışma kararları için yardımcı: mevcut yollar. */
-    fun existingPaths(path: String, k: Kind, ctx: TaskContext): Set<String> =
-        listRaw(path, k, ctx).map { it.path }.toHashSet()
+    private fun countEntries(file: File, comp: Comp, ctx: TaskContext): Int = Source(file, comp).use { s ->
+        val tin = TarArchiveInputStream(s.stream, "UTF-8")
+        var n = 0
+        while (true) {
+            ctx.ensureActive()
+            tin.getNextEntry() ?: break
+            n++
+        }
+        n
+    }
 }

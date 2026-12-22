@@ -98,6 +98,16 @@ object TaskManager {
             return (a as? TaskAnswer.Password)?.password
         }
 
+        override suspend fun askConfirm(title: String, message: String, confirm: String): Boolean {
+            if (isCancelled) throw CancellationException("İptal edildi")
+            val a = ask(TaskQuestion.Confirm(title, message, confirm))
+            return (a as? TaskAnswer.Confirm)?.yes == true
+        }
+
+        override fun trashed(keys: List<String>) {
+            update(id) { it.copy(trashKeys = it.trashKeys + keys) }
+        }
+
         override fun note(message: String) {
             synchronized(notes) { notes.add(message) }
         }

@@ -26,6 +26,12 @@ interface TaskContext {
      */
     suspend fun askPassword(archiveName: String, wrongBefore: Boolean): String?
 
+    /** İşe devam edilsin mi (ör. zip bombası şüphesi)? Sorulamıyorsa false: güvenli taraf durmaktır. */
+    suspend fun askConfirm(title: String, message: String, confirm: String): Boolean = false
+
+    /** Bu iş öğeleri çöpe taşıdı: bitince "Geri al" sunulur. */
+    fun trashed(keys: List<String>) {}
+
     /** Bitince kullanıcıya gösterilecek kısa not (ör. "3 dosya atlandı"). */
     fun note(message: String)
 }
@@ -38,7 +44,7 @@ data class ConflictDecision(val action: ConflictAction, val applyToAll: Boolean 
 enum class OverwriteMode { ASK, OVERWRITE, SKIP, RENAME }
 
 /** İş türü: bildirim simgesi ve başlıklar için. */
-enum class TaskKind { COPY, MOVE, DELETE, COMPRESS, EXTRACT, ARCHIVE_EDIT, TEST, CHECKSUM, INSTALL, SEARCH, OTHER }
+enum class TaskKind { COPY, MOVE, DELETE, COMPRESS, EXTRACT, ARCHIVE_EDIT, TEST, CHECKSUM, INSTALL, SEARCH, TRASH, RESTORE, OTHER }
 
 enum class TaskStatus { RUNNING, DONE, FAILED, CANCELLED }
 
@@ -58,6 +64,8 @@ data class TaskState(
     val question: TaskQuestion? = null,
     /** İş bitince açılabilecek yol (ör. çıkarılan klasör, oluşan arşiv). */
     val resultPath: String? = null,
+    /** Bu işin çöpe taşıdıkları ("Geri al" için). */
+    val trashKeys: List<String> = emptyList(),
 ) {
     val fraction: Float? get() = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else null
 }
@@ -65,10 +73,12 @@ data class TaskState(
 sealed interface TaskQuestion {
     data class Conflict(val name: String, val isDir: Boolean) : TaskQuestion
     data class Password(val archiveName: String, val wrongBefore: Boolean) : TaskQuestion
+    data class Confirm(val title: String, val message: String, val confirm: String) : TaskQuestion
 }
 
 /** Cevaplar: [TaskManager.answer] ile verilir. */
 sealed interface TaskAnswer {
     data class Conflict(val decision: ConflictDecision) : TaskAnswer
     data class Password(val password: String?) : TaskAnswer
+    data class Confirm(val yes: Boolean) : TaskAnswer
 }

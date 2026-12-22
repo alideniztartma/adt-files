@@ -1,5 +1,6 @@
 package com.alideniz.adtfiles.archive
 
+import com.alideniz.adtfiles.core.TempFiles
 import com.alideniz.adtfiles.ops.TaskContext
 import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.exception.ZipException
@@ -92,15 +93,33 @@ internal object ZipBackend {
         }
     }
 
-    private fun mapZipError(e: ZipException, encrypted: Boolean, password: String?): Exception {
-        val t = e.getType()
-        if (encrypted && (t == ZipException.Type.WRONG_PASSWORD || t == ZipException.Type.CHECKSUM_MISMATCH)) {
-            return if (password == null) PasswordRequiredException() else WrongPasswordException()
+    /** Diske yazma hatası (yer doldu…) şifre hatasıyla karışmasın diye ayrı sarılır. */
+    private class DiskException(val io: IOException) : RuntimeException(io)
+
+    private class WriteErrors(private val out: OutputStream) : OutputStream() {
+        override fun write(b: Int) = try { out.write(b) } catch (e: IOException) { throw DiskException(e) }
+        override fun write(b: ByteArray, off: Int, len: Int) = try { out.write(b, off, len) } catch (e: IOException) { throw DiskException(e) }
+    }
+
+    /**
+     * Girdiyi okurken çıkan hatayı anlamlandırır. Yanlış ZipCrypto şifresi 1/256 olasılıkla başlık
+     * denetimini geçer ve ancak "bozuk veri" ya da CRC hatasıyla belli olur; şifrenin doğruluğu başka
+     * bir girdide kanıtlanmadıysa bu, bozuk arşiv değil yanlış şifre sayılır.
+     */
+    private inline fun reading(e: ArchiveEntry, password: String?, passwordProven: Boolean, block: () -> Unit) {
+        try {
+            block()
+        } catch (ex: DiskException) {
+            throw ex.io
+        } catch (ex: IOException) {
+            val type = (ex as? ZipException)?.getType()
+            if (type == ZipException.Type.UNKNOWN_COMPRESSION_METHOD) throw UnsupportedArchiveException("Desteklenmeyen sıkıştırma yöntemi")
+            if (e.encrypted) {
+                if (password == null) throw PasswordRequiredException()
+                if (type == ZipException.Type.WRONG_PASSWORD || !passwordProven) throw WrongPasswordException()
+            }
+            throw IOException("“${e.name}” okunamadı: arşiv bozuk (${ex.message ?: "veri hatası"})", ex)
         }
-        if (t == ZipException.Type.UNKNOWN_COMPRESSION_METHOD) {
-            return UnsupportedArchiveException("Desteklenmeyen sıkıştırma yöntemi")
-        }
-        return IOException(e.message ?: "Zip hatası", e)
     }
 
     suspend fun extract(
@@ -114,7 +133,7 @@ internal object ZipBackend {
             for (e in synthesizeDirs(raw.map { it.first })) {
                 if (!e.isDir) continue
                 val t = resolver.target(e.path, true) ?: continue
-                t.mkdirs()
+                resolver.ensureDir(t)
                 if (e.modified > 0) dirTimes[t] = e.modified
             }
             val jobs = ArrayList<Triple<ArchiveEntry, FileHeader, File>>()
@@ -125,31 +144,40 @@ internal object ZipBackend {
             }
             if (jobs.any { it.first.encrypted } && password == null) throw PasswordRequiredException()
             val total = jobs.sumOf { it.first.size }
+            resolver.begin(total, jobs.sumOf { it.first.packedSize })
             var doneBytes = 0L
             var count = 0
+            var passwordProven = false
             for ((e, h, target) in jobs) {
                 ctx.ensureActive()
                 ctx.progress(doneBytes, total, e.name)
-                target.parentFile?.mkdirs()
+                target.parentFile?.let { resolver.ensureDir(it) }
                 val tmp = partFileFor(target)
                 try {
-                    zf.getInputStream(h).use { input ->
-                        BufferedOutputStream(FileOutputStream(tmp), BUF_SIZE).use { out ->
-                            copyStream(input, out, ctx) { n ->
-                                doneBytes += n
-                                ctx.progress(doneBytes, total, e.name)
+                    var written = 0L
+                    FileOutputStream(tmp).use { fos ->
+                        val out = BufferedOutputStream(fos, BUF_SIZE)
+                        reading(e, password, passwordProven) {
+                            zf.getInputStream(h).use { input ->
+                                copyStream(input, WriteErrors(out), ctx) { n ->
+                                    try { resolver.space.add(n) } catch (x: IOException) { throw DiskException(x) }
+                                    written += n
+                                    // Başlıkta yazandan fazlası geliyorsa boyut bilerek yanlış yazılmıştır.
+                                    if (written > e.size) throw IOException("başlıktaki boyut yanlış")
+                                    doneBytes += n
+                                    ctx.progress(doneBytes, total, e.name)
+                                }
                             }
                         }
+                        out.flush()
                     }
+                    if (written != e.size) throw IOException("“${e.name}” eksik çıktı: arşiv bozuk olabilir")
                     commitPart(tmp, target, e.modified)
+                    if (e.encrypted && e.size > 0) passwordProven = true
                     done.add(e.path)
                     count++
-                } catch (ex: ZipException) {
-                    deleteQuietly(tmp)
-                    throw mapZipError(ex, e.encrypted, password)
-                } catch (ex: Throwable) {
-                    deleteQuietly(tmp)
-                    throw ex
+                } finally {
+                    TempFiles.release(tmp)
                 }
             }
             applyDirTimes(dirTimes)
@@ -171,19 +199,22 @@ internal object ZipBackend {
                 override fun write(b: Int) {}
                 override fun write(b: ByteArray, off: Int, len: Int) {}
             }
+            var passwordProven = false
             for ((e, h) in files) {
                 ctx.ensureActive()
                 try {
-                    zf.getInputStream(h).use { input ->
-                        copyStream(input, sink, ctx) { n ->
-                            doneBytes += n
-                            ctx.progress(doneBytes, total, e.name)
+                    var read = 0L
+                    reading(e, password, passwordProven) {
+                        zf.getInputStream(h).use { input ->
+                            copyStream(input, sink, ctx) { n ->
+                                read += n
+                                doneBytes += n
+                                ctx.progress(doneBytes, total, e.name)
+                            }
                         }
                     }
-                } catch (ex: ZipException) {
-                    val mapped = mapZipError(ex, e.encrypted, password)
-                    if (mapped is WrongPasswordException || mapped is PasswordRequiredException) throw mapped
-                    errors.add("${e.path}: ${ex.message}")
+                    if (read != e.size) errors.add("${e.path}: eksik veri")
+                    else if (e.encrypted && e.size > 0) passwordProven = true
                 } catch (ex: IOException) {
                     errors.add("${e.path}: ${ex.message}")
                 }
@@ -207,16 +238,10 @@ internal object ZipBackend {
     }
 
     /** Zip oluşturur. Bölünmüşse parçalar "x.z01, x.z02 … x.zip"; döndürülen yol "x.zip" (açılış dosyası). */
-    fun create(items: List<SourceItem>, outPath: String, opts: CompressOptions, ctx: TaskContext, created: MutableList<File>): String {
+    fun create(items: List<SourceItem>, outPath: String, opts: CompressOptions, ctx: TaskContext): String {
         val password = opts.password?.takeIf { it.isNotEmpty() }
         val store = opts.level <= 0 || opts.method == CompressMethod.STORE
         val outFile = File(outPath)
-        created.add(outFile)
-        val base = outFile.name.substringBeforeLast('.')
-        // Bölünmüş parçaları da temizlik listesine ekle
-        if (opts.volumeSize > 0) {
-            for (i in 1..99) created.add(File(outFile.parentFile, base + ".z" + i.toString().padStart(2, '0')))
-        }
         val rawOut: OutputStream = if (opts.volumeSize > 0) {
             SplitOutputStream(outFile, opts.volumeSize.coerceAtLeast(65536L))
         } else {

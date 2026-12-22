@@ -16,13 +16,11 @@ data class FileItem(
     /** Son değişiklik, epoch ms. */
     val modified: Long,
     val hidden: Boolean,
-    /** Klasördeki öğe sayısı; bilinmiyorsa ya da dosyaysa -1. */
+    /** Klasördeki öğe sayısı; dosyaysa ya da henüz sayılmadıysa -1. */
     val childCount: Int = -1,
     val kind: FileKind,
     /** Küçük harf uzantı ("tar.gz" gibi bileşik uzantılar dahil), yoksa "". */
     val ext: String,
-    val canRead: Boolean = true,
-    val canWrite: Boolean = true,
     val isSymlink: Boolean = false,
 )
 

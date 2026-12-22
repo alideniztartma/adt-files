@@ -12,8 +12,8 @@ android {
         applicationId = "com.alideniz.adtfiles"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
         buildConfigField("int", "BUILD_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "0")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -62,6 +62,19 @@ android {
         }
         jniLibs { useLegacyPackaging = true }
     }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            isReturnDefaultValues = true
+            all {
+                it.maxHeapSize = "3g"
+                // Ekran testleri PNG'leri app/build/shots altına yazar (yalnızca kayıt, karşılaştırma yok).
+                it.systemProperty("roborazzi.test.record", "true")
+                it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+                it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+            }
+        }
+    }
     lint {
         abortOnError = false
         checkReleaseBuilds = false
@@ -102,4 +115,22 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.tukaani:xz:1.10")
     implementation("com.github.luben:zstd-jni:1.5.6-9@aar")
+
+    // ------------------------------------------------------------------ testler (APK'ya girmez)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test.ext:junit:1.2.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.40.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.40.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    // Android sürümlerinin .so dosyaları JVM'de yüklenmez: aynı motorların masaüstü sürümleri.
+    testImplementation("com.github.luben:zstd-jni:1.5.6-9")
+    testRuntimeOnly("net.sf.sevenzipjbinding:sevenzipjbinding:16.02-2.01")
+    testRuntimeOnly("net.sf.sevenzipjbinding:sevenzipjbinding-all-linux:16.02-2.01")
+}
+
+configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    exclude(group = "com.sorrowblue.sevenzipjbinding")
 }

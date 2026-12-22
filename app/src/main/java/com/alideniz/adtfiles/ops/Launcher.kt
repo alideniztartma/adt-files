@@ -20,6 +20,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import com.alideniz.adtfiles.core.SafePath
 import com.alideniz.adtfiles.data.FileRepo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -46,6 +47,7 @@ data class ApkInfo(
 
 /** Dosyaları dış uygulamalarla açma, paylaşma, APK kurma. */
 object Launcher {
+    private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
     private const val APK_MIME = "application/vnd.android.package-archive"
 
     private fun toast(context: Context, msg: String) {
@@ -197,12 +199,11 @@ object Launcher {
                     var obbFailed = 0
                     for (e in obbs) {
                         ctx.ensureActive()
-                        val idx = e.name.indexOf("Android/obb/")
-                        val target = when {
-                            idx >= 0 -> File(root, e.name.substring(idx))
-                            pkg != null -> File(root, "Android/obb/$pkg/" + e.name.substringAfterLast('/'))
-                            else -> null
-                        }
+                        // Paketin içindeki yol güvenilmez: ".." ile Android/obb dışına yazdırılamasın.
+                        val name = SafePath.sanitizeName(e.name.substringAfterLast('/'))
+                        val inPath = SafePath.relative(e.name.substringAfter("Android/obb/", ""))
+                        val owner = (inPath?.substringBefore('/', "")?.takeIf { it.isNotEmpty() } ?: pkg)?.takeIf { PACKAGE_NAME.matches(it) }
+                        val target = owner?.let { File(root, "Android/obb/$it/$name") }
                         if (target == null) { obbFailed++; continue }
                         try {
                             target.parentFile?.mkdirs()

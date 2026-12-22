@@ -40,6 +40,12 @@ object Prefs {
     /** Dosya boyutlarını 1000 tabanlı (kB) yerine 1024 tabanlı (KiB) göster. */
     val binaryUnits = MutableStateFlow(true)
     val confirmDelete = MutableStateFlow(true)
+    /** Silinenler önce çöp kutusuna gider. */
+    val useTrash = MutableStateFlow(true)
+    /** Çöptekiler kaç gün sonra kalıcı silinsin (0 = hiçbir zaman). */
+    val trashDays = MutableStateFlow(30)
+    /** Klasörlerin toplam boyutunu listede göster. */
+    val showFolderSize = MutableStateFlow(false)
     /** Açılış klasörü. */
     val homeDir = MutableStateFlow(defaultHome())
     /** Son açık klasörü hatırla ve oradan başla. */
@@ -83,6 +89,9 @@ object Prefs {
         showFolderCount.value = sp.getBoolean("folderCount", true)
         binaryUnits.value = sp.getBoolean("binaryUnits", true)
         confirmDelete.value = sp.getBoolean("confirmDelete", true)
+        useTrash.value = sp.getBoolean("useTrash", true)
+        trashDays.value = sp.getInt("trashDays", 30)
+        showFolderSize.value = sp.getBoolean("folderSize", false)
         homeDir.value = sp.getString("homeDir", defaultHome())!!
         rememberLastDir.value = sp.getBoolean("rememberLastDir", true)
         lastDir.value = sp.getString("lastDir", homeDir.value)!!
@@ -125,6 +134,9 @@ object Prefs {
     fun setShowFolderCount(v: Boolean) { showFolderCount.value = v; edit { putBoolean("folderCount", v) } }
     fun setBinaryUnits(v: Boolean) { binaryUnits.value = v; edit { putBoolean("binaryUnits", v) } }
     fun setConfirmDelete(v: Boolean) { confirmDelete.value = v; edit { putBoolean("confirmDelete", v) } }
+    fun setUseTrash(v: Boolean) { useTrash.value = v; edit { putBoolean("useTrash", v) } }
+    fun setTrashDays(v: Int) { trashDays.value = v; edit { putInt("trashDays", v) } }
+    fun setShowFolderSize(v: Boolean) { showFolderSize.value = v; edit { putBoolean("folderSize", v) } }
     fun setHomeDir(v: String) { homeDir.value = v; edit { putString("homeDir", v) } }
     fun setRememberLastDir(v: Boolean) { rememberLastDir.value = v; edit { putBoolean("rememberLastDir", v) } }
     fun setLastDir(v: String) { lastDir.value = v; edit { putString("lastDir", v) } }

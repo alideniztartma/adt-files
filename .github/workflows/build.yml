@@ -1,15 +1,25 @@
 name: APK derle
 
+# main'e gelen her gönderim: test + derleme + Releases'te yayın.
+# claude/** dalları ve PR'lar: yalnızca test + derleme (yayın YOK).
 on:
   push:
+    branches: [ main, 'claude/**' ]
+  pull_request:
     branches: [ main ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: apk-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
+    # Dal gönderimi zaten derleniyor: aynı depodan açılan PR'da ikinci kez çalıştırma.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,23 +31,51 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: APK'yı derle
+      - name: Testleri çalıştır
         run: |
           chmod +x gradlew
           set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee test.log
+
+      - name: APK'yı derle
+        if: success() || failure()
+        run: |
+          set -o pipefail
           ./gradlew assembleRelease --stacktrace 2>&1 | tee build.log
+
+      - name: Test raporunu yükle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-raporu
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore
+
+      - name: Ekran görüntülerini ci-shots dalına yaz
+        if: always() && github.ref != 'refs/heads/main'
+        run: |
+          if [ -d app/build/shots ]; then
+            rm -rf /tmp/shots && cp -r app/build/shots /tmp/shots
+            cd /tmp/shots && git init -q -b ci-shots
+            git config user.name "ci"; git config user.email "ci@users.noreply.github.com"
+            git add -A && git commit -q -m "Ekranlar ${{ github.run_number }} (${{ github.sha }})"
+            git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ci-shots
+          fi
 
       - name: Hata günlüğünü ci-log dalına yaz
         if: failure()
         run: |
-          grep -E "^e: |error:|FAILURE|What went wrong|Could not" -A3 build.log | head -400 > errors.txt || true
-          tail -150 build.log > tail.txt
+          touch build.log test.log
+          mkdir -p /tmp/cilog
+          grep -hE "^e: |error:|FAILURE|What went wrong|Could not|FAILED" -A3 test.log build.log | head -400 > /tmp/cilog/errors.txt || true
+          tail -200 test.log > /tmp/cilog/test-tail.txt
+          tail -150 build.log > /tmp/cilog/tail.txt
+          cd /tmp/cilog && git init -q -b ci-log
           git config user.name "ci"; git config user.email "ci@users.noreply.github.com"
-          git checkout --orphan ci-log
-          git rm -rf --cached . > /dev/null
-          git add -f errors.txt tail.txt
-          git commit -m "CI log ${{ github.run_number }} (${{ github.sha }})"
-          git push -f origin ci-log
+          git add -A && git commit -q -m "CI log ${{ github.run_number }} (${{ github.sha }})"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ci-log
 
       - name: APK'yı yükle
         uses: actions/upload-artifact@v4
@@ -46,6 +84,7 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
 
       - name: Sürüm olarak yayınla
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}

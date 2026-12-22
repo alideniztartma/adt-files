@@ -175,9 +175,6 @@ internal class VolumedOutStream(private val basePath: String, private val volume
 
     fun volumeFile(i: Int): File = File(basePath + "." + (i + 1).toString().padStart(3, '0'))
 
-    /** Oluşan parça dosyaları. */
-    fun createdFiles(): List<File> = vols.indices.map { volumeFile(it) }.filter { it.exists() }
-
     private fun vol(i: Int): RandomAccessFile {
         while (vols.size <= i) vols.add(null)
         var r = vols[i]
