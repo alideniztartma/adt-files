@@ -41,10 +41,25 @@ object SafePath {
      * [rel] için [base] içindeki dosya. Yol üzerindeki sembolik bağ hedefin dışına çıkarıyorsa null
      * (arşiv açılmadan önce orada duran bir bağ da olabilir, o yüzden kanonik yol denetlenir).
      */
-    fun resolve(base: File, rel: String): File? {
-        val f = File(base, rel)
-        val root = base.canonicalPath.trimEnd('/')
-        val canon = try { f.canonicalPath } catch (_: IOException) { return null }
-        return if (canon.startsWith("$root/")) f else null
+    fun resolve(base: File, rel: String): File? = Resolver(base).resolve(rel)
+
+    /** Aynı hedefe binlerce dosya için [resolve]: hedefin kendisi ve her üst klasör bir kez denetlenir. */
+    class Resolver(private val base: File) {
+        private val root = base.canonicalPath.trimEnd('/')
+        private val safeDirs = HashMap<String, Boolean>()
+
+        private fun inside(f: File): Boolean {
+            val canon = try { f.canonicalPath } catch (_: IOException) { return false }
+            return canon == root || canon.startsWith("$root/")
+        }
+
+        fun resolve(rel: String): File? {
+            val f = File(base, rel)
+            val dir = rel.substringBeforeLast('/', "")
+            if (dir.isNotEmpty() && !safeDirs.getOrPut(dir) { inside(File(base, dir)) }) return null
+            // Son parça ancak kendisi bir bağsa dışarı çıkabilir
+            if (Trees.isSymlink(f) && !inside(f)) return null
+            return f
+        }
     }
 }

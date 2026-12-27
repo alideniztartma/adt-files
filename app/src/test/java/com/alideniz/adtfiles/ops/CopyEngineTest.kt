@@ -89,12 +89,9 @@ class CopyEngineTest {
         src.put("k/sağlam.txt", "bir"); src.put("k/şüpheli.txt", "iki")
         // SD kart fsync'e hata veriyor (yalnızca ikinci dosyada).
         val fs = object : CrossVolume() {
-            private var bad = false
-            override fun write(out: FileOutputStream, buf: ByteArray, len: Int) {
-                bad = String(buf, 0, len) == "iki"
-                super.write(out, buf, len)
+            override fun sync(out: FileOutputStream, file: File) {
+                if (file.name == "şüpheli.txt") throw java.io.SyncFailedException("sync failed") else super.sync(out, file)
             }
-            override fun sync(out: FileOutputStream) { if (bad) throw java.io.SyncFailedException("sync failed") else super.sync(out) }
         }
         val ctx = FakeCtx()
         run(true, "k", ctx = ctx, fs = fs)
@@ -103,6 +100,30 @@ class CopyEngineTest {
         assertEquals("kopyalar durur", listOf("k", "k/sağlam.txt", "k/şüpheli.txt"), dst.names())
         assertEquals("iki", File(dst, "k/şüpheli.txt").readText())
         assertTrue(ctx.notes.toString(), ctx.notes.single().contains("1 dosya kopyalandı ama diske işlendiği doğrulanamadı"))
+    }
+
+    @Test fun buyukDosyaDiskeIslenemezseKaynagiKalir() {
+        src.putRandom("k/büyük.bin", 1_500_000); src.put("k/küçük.txt", "bir")
+        val fs = object : CrossVolume() {
+            override fun sync(out: FileOutputStream, file: File) {
+                if (file.name == "büyük.bin") throw java.io.SyncFailedException("sync failed") else super.sync(out, file)
+            }
+        }
+        run(true, "k", fs = fs)
+        assertEquals(listOf("k", "k/büyük.bin"), src.names())
+        assertEquals(listOf("k", "k/büyük.bin", "k/küçük.txt"), dst.names())
+    }
+
+    @Test fun hicbirKaynakKopyalarDiskeInmedenSilinmez() {
+        sample()
+        val fs = object : CrossVolume() {
+            override fun sync(out: FileOutputStream, file: File) {
+                assertTrue("kaynak erken silindi", File(src, "albüm/1.txt").exists())
+                super.sync(out, file)
+            }
+        }
+        run(true, "albüm", fs = fs)
+        assertTrue(src.names().isEmpty())
     }
 
     @Test fun iptalKaynagiKorur() {

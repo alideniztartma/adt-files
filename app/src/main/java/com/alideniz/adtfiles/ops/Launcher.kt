@@ -21,6 +21,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import com.alideniz.adtfiles.core.SafePath
+import com.alideniz.adtfiles.core.Space
+import com.alideniz.adtfiles.core.TempFiles
 import com.alideniz.adtfiles.data.FileRepo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -205,19 +207,24 @@ object Launcher {
                         val owner = (inPath?.substringBefore('/', "")?.takeIf { it.isNotEmpty() } ?: pkg)?.takeIf { PACKAGE_NAME.matches(it) }
                         val target = owner?.let { File(root, "Android/obb/$it/$name") }
                         if (target == null) { obbFailed++; continue }
+                        // Eskisi (oyunun verisi) yenisi eksiksiz yazılana kadar yerinde durur.
+                        val dir = target.parentFile ?: continue
+                        val tmp = TempFiles.create(dir)
                         try {
-                            target.parentFile?.mkdirs()
-                            zip.getInputStream(e).use { input ->
-                                FileOutputStream(target).use { out ->
-                                    done += copyStream(input, out, ctx, done, total, target.name)
-                                }
+                            dir.mkdirs()
+                            if (e.size > 0) Space.require(dir, e.size)
+                            val n = zip.getInputStream(e).use { input ->
+                                FileOutputStream(tmp).use { out -> copyStream(input, out, ctx, done, total, target.name) }
                             }
+                            done += n
+                            if (e.size >= 0 && n != e.size) throw IOException("OBB eksik okundu")
+                            CopyEngine.moveOver(tmp, target)
                         } catch (c: CancellationException) {
-                            target.delete()
                             throw c
                         } catch (_: Throwable) {
-                            target.delete()
                             obbFailed++
+                        } finally {
+                            TempFiles.release(tmp)
                         }
                     }
                     if (obbFailed > 0) ctx.note("$obbFailed OBB dosyası kopyalanamadı")

@@ -73,6 +73,16 @@ internal object Volumes {
         return list
     }
 
+    /** Ortadan eksik parça varsa adı (ör. "arşiv.7z.003"): birleştirilip bozuk dosya çıkarılmasın. */
+    fun missingPart(firstPath: String): String? {
+        val f = File(firstPath)
+        val base = numExt.matchEntire(f.name)?.groupValues?.get(1) ?: return null
+        val have = f.absoluteFile.parentFile?.list().orEmpty()
+            .mapNotNull { n -> numExt.matchEntire(n)?.takeIf { it.groupValues[1] == base }?.groupValues?.get(2)?.toIntOrNull() }.toHashSet()
+        val last = have.maxOrNull() ?: return null
+        return (1..last).firstOrNull { it !in have }?.let { base + "." + it.toString().padStart(3, '0') }
+    }
+
     /** Bölünmüş zip (zip4j/WinZip): "x.zip" yanında "x.z01" var mı? */
     fun isSplitZip(path: String): Boolean {
         val f = File(path)

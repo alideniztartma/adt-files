@@ -2,17 +2,23 @@ package com.alideniz.adtfiles.core
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 
 /** Ağaç işlemleri. Hiçbiri sembolik bağların içine girmez: bağın hedefi başka bir klasördür, bizim değildir. */
 object Trees {
     fun isSymlink(f: File): Boolean =
         try { Files.isSymbolicLink(f.toPath()) } catch (_: Throwable) { false }
 
+    /** Bağın kendisinin bilgisi (tür, boyut, tarih) tek seferde; yoksa null. Telefonda her ayrı soru pahalıdır. */
+    fun stat(f: File): BasicFileAttributes? =
+        try { Files.readAttributes(f.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Throwable) { null }
+
     /** Bağ değil, gerçek klasör. */
-    fun isRealDir(f: File): Boolean = f.isDirectory && !isSymlink(f)
+    fun isRealDir(f: File): Boolean = stat(f)?.isDirectory == true
 
     /** Kopuk bağlar dahil: bu adda bir şey var mı? */
-    fun present(f: File): Boolean = f.exists() || isSymlink(f)
+    fun present(f: File): Boolean = stat(f) != null
 
     fun sameFile(a: File, b: File): Boolean =
         try { Files.isSameFile(a.toPath(), b.toPath()) } catch (_: Throwable) { false }
@@ -44,7 +50,8 @@ object Trees {
         stack.addLast(f)
         while (stack.isNotEmpty() && !isCancelled()) {
             stack.removeLast().listFiles()?.forEach { c ->
-                if (isRealDir(c)) stack.addLast(c) else bytes += c.length()
+                val a = stat(c)
+                if (a?.isDirectory == true) stack.addLast(c) else bytes += if (a?.isRegularFile == true) a.size() else c.length()
             }
         }
         return bytes

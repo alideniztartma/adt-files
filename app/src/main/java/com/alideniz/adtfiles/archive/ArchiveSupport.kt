@@ -208,6 +208,7 @@ internal abstract class TargetResolver(base: File) {
     val space = SpaceGuard(base)
     private val baseDir = base
     private val madeDirs = LinkedHashSet<File>()
+    private val readyDirs = HashSet<File>()
     private var bombAsked = false
     /** Diske yazılmayan bağlantı (link) girdileri. */
     var linksSkipped = 0
@@ -233,7 +234,8 @@ internal abstract class TargetResolver(base: File) {
 
     /** Klasörü (ve eksik üstlerini) oluşturur; bizim oluşturduklarımızı hatırlar. */
     fun ensureDir(dir: File) {
-        if (dir.isDirectory) return
+        if (dir in readyDirs) return
+        if (dir.isDirectory) { readyDirs.add(dir); return }
         val missing = ArrayList<File>()
         var d: File? = dir
         while (d != null && !d.exists()) {
@@ -242,6 +244,7 @@ internal abstract class TargetResolver(base: File) {
         }
         if (!dir.mkdirs() && !dir.isDirectory) throw IOException("Klasör oluşturulamadı: ${dir.name}")
         madeDirs.addAll(missing)
+        readyDirs.add(dir)
     }
 
     /** İptal/hata sonrası: bu işin açtığı ve boş kalan klasörleri kaldır. */
@@ -261,6 +264,7 @@ internal class DestResolver(
 ) : TargetResolver(dest) {
     private val selection = EntrySelection(entries)
     private val prefix: String = normEntryPath(stripPrefix).let { if (it.isEmpty()) "" else "$it/" }
+    private val safe = SafePath.Resolver(dest)
     private val cache = HashMap<String, File?>()
     private val claimed = HashSet<String>()
     private val locked = protectedFiles.map { key(it) }.toHashSet()
@@ -301,7 +305,7 @@ internal class DestResolver(
             else if (rel == prefix.trimEnd('/')) return null
         }
         if (rel.isEmpty()) return null
-        val f = SafePath.relative(rel)?.let { SafePath.resolve(dest, it) }
+        val f = SafePath.relative(rel)?.let { safe.resolve(it) }
         if (f == null) {
             if (!isDir) unsafeSkipped++
             return null
@@ -362,7 +366,7 @@ internal class SilentContext(private val cancelled: () -> Boolean) : TaskContext
 internal fun commitPart(tmp: File, target: File, modified: Long) {
     if (modified > 0) tmp.setLastModified(modified)
     CopyEngine.moveOver(tmp, target)
-    TempFiles.release(tmp)
+    TempFiles.placed(tmp)
 }
 
 /** [target] için geçici dosya: aynı klasörde (yeniden adlandırma atomik olsun), günlüğe kayıtlı. */

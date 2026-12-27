@@ -61,6 +61,7 @@ internal object SevenZipBackend {
         try {
             val inStream: IInStream
             if (numbered) {
+                Volumes.missingPart(first)?.let { throw UnsupportedArchiveException("Eksik parça: “$it” bulunamadı") }
                 val ms = MultiPartInStream(Volumes.numberedParts(first))
                 stream = ms
                 inStream = ms
@@ -75,7 +76,10 @@ internal object SevenZipBackend {
             if (cb.passwordAsked) {
                 if (password.isNullOrEmpty()) throw PasswordRequiredException() else throw WrongPasswordException()
             }
-            throw UnsupportedArchiveException("Arşiv açılamadı ya da biçim desteklenmiyor")
+            throw UnsupportedArchiveException(
+                if (numbered) "Arşiv açılamadı: ${Volumes.numberedParts(first).size} parça bulundu, son parçalar eksik ya da dosya bozuk olabilir"
+                else "Arşiv açılamadı ya da biçim desteklenmiyor",
+            )
         } catch (e: Throwable) {
             closeQuietly(stream)
             closeQuietly(cb)

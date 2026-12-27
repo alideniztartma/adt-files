@@ -327,6 +327,9 @@ object Saf {
                             done += r
                             ctx.progress(done, total, name)
                         }
+                        it.flush()
+                        // Kaynak silinecekse kopya gerçekten diske inmiş olmalı
+                        if (move) (it as? FileOutputStream)?.fd?.sync()
                     }
                 }
                 if (n < length || lengthAny(tmpFile?.path ?: tmpDoc ?: "") != n) throw IOException("Kopya doğrulanamadı: $name")

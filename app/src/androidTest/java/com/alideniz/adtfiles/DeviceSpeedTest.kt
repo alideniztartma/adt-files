@@ -80,5 +80,49 @@ class DeviceSpeedTest {
         time("sil (hepsi)") { FileOps.delete(listOf("$root/kopya"), ctx) }
     }
 
+    /** Hangi disk işlemi ne tutuyor? Hızlandırmanın nereye yapılacağını bu gösterir. */
+    @Test fun parcalar() {
+        val n = 500
+        val d = File(root, "mikro").also { it.mkdirs() }
+        val data = ByteArray(1000) { 65 }
+        val names = List(n) { "f$it.txt" }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        fun all(name: String, dir: File, parallel: Boolean = false, op: (File) -> Unit) = time("$n x $name") {
+            if (parallel) names.map { x -> pool.submit { op(File(dir, x)) } }.forEach { it.get() } else names.forEach { op(File(dir, it)) }
+        }
+        all("yok mu diye bak", d) { it.exists() }
+        all("oluştur+yaz", d) { it.writeBytes(data) }
+        all("var mı diye bak", d) { it.exists() }
+        all("boyut+tarih+tür (ayrı)", d) { it.length(); it.lastModified(); it.isDirectory }
+        all("tek seferde bilgi", d) { com.alideniz.adtfiles.core.Trees.stat(it) }
+        all("tek seferde bilgi, 6 kol", d, true) { com.alideniz.adtfiles.core.Trees.stat(it) }
+        all("gerçek yol", d) { it.canonicalPath }
+        all("tarih koy", d) { it.setLastModified(1_600_000_000_000L) }
+        all("oku", d) { it.readBytes() }
+        all("diske indir", d) { f -> java.io.FileOutputStream(f, true).use { it.fd.sync() } }
+        all("adını değiştir", d) { it.renameTo(File(d, it.name + ".x")) }
+        time("klasör adını değiştir ($n dosya)") { d.renameTo(File(root, "mikro2")) }
+        val e = File(root, "mikro3").also { it.mkdirs() }
+        all("oluştur+yaz, 6 kol", e, true) { it.writeBytes(data) }
+        all("adını değiştir, 6 kol", e, true) { it.renameTo(File(e, it.name + ".x")) }
+        val g = File(root, ".mikro4").also { it.mkdirs() }
+        all("gizli klasöre yaz", g) { it.writeBytes(data) }
+        all("sil", g) { it.delete() }
+        pool.shutdown()
+    }
+
+    /** "Dosya adlarını da şifrele" gerçekten gizliyor mu, açınca aynısı çıkıyor mu? */
+    @Test fun gizliAdlar() = runBlocking {
+        val src = File(root, "gizli").also { it.mkdirs(); File(it, "çok gizli.txt").writeText("içerik"); File(it, "b.txt").writeText("b") }
+        for (solid in listOf(true, false)) {
+            val a = ArchiveEngine.create(listOf(src.path), "$root/gizli-$solid.7z", CompressOptions(ArchiveType.SEVEN_Z, password = "parola", encryptNames = true, solid = solid), ctx)
+            val opened = runCatching { ArchiveEngine.open(a) }
+            assertEquals("adlar şifresiz görünmemeli", true, opened.isFailure)
+            val n = ArchiveEngine.extract(a, ExtractOptions("$root/acik-$solid", password = "parola"), ctx)
+            assertEquals(2, n)
+            assertEquals("içerik", File(root, "acik-$solid/gizli/çok gizli.txt").readText())
+        }
+    }
+
     private companion object { const val SMALL = 2000 }
 }

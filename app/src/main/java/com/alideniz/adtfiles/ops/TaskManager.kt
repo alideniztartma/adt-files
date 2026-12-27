@@ -6,6 +6,7 @@ import androidx.core.content.ContextCompat
 import com.alideniz.adtfiles.archive.PasswordRequiredException
 import com.alideniz.adtfiles.archive.UnsupportedArchiveException
 import com.alideniz.adtfiles.archive.WrongPasswordException
+import com.alideniz.adtfiles.core.TempFiles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -148,6 +149,7 @@ object TaskManager {
 
     private fun finish(id: Long, status: TaskStatus, message: String?, resultPath: String?) {
         runs.remove(id)
+        TempFiles.settle()
         update(id) {
             it.copy(
                 status = status,

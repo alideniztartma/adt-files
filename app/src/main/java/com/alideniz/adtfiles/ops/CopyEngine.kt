@@ -30,10 +30,11 @@ internal class CopyEngine(
         open fun rename(from: File, to: File): Boolean = from.renameTo(to)
         open fun write(out: FileOutputStream, buf: ByteArray, len: Int) = out.write(buf, 0, len)
         /** Veriyi gerçekten diske indirir; indiremezse [IOException]. */
-        open fun sync(out: FileOutputStream) = out.fd.sync()
+        open fun sync(out: FileOutputStream, file: File) = out.fd.sync()
     }
 
-    private class Copied(val src: File, val length: Long, val modified: Long)
+    /** [target]: diske indirilmesi en sona bırakılan küçük kopya (null: zaten indirildi). */
+    private class Copied(val src: File, val length: Long, val modified: Long, val target: File?)
 
     private var done = 0L
     private var total = 0L
@@ -121,6 +122,7 @@ internal class CopyEngine(
         emptiedDirs.clear()
         try {
             transfer(src, target, bytes)
+            syncSmall()
             finishMove()
         } catch (e: Throwable) {
             rollback()
@@ -202,14 +204,17 @@ internal class CopyEngine(
         val children = src.listFiles() ?: throw IOException("Klasör okunamadı: ${src.absolutePath}")
         for (c in children) {
             ctx.ensureActive()
-            val cIsDir = Trees.isRealDir(c)
+            val st = Trees.stat(c)
+            val cIsDir = st?.isDirectory == true
             val ct = resolve(c, File(target, c.name), cIsDir)
             if (ct == null) {
                 skipped++
                 advance(Trees.size(c) { ctx.isCancelled }, c.name)
                 continue
             }
-            transfer(c, ct, if (cIsDir) null else c.length())
+            // Aynı klasörde yan yana duran sıradan dosyalar en sık durum: ek soru sormadan kopyala
+            if (!move && st?.isRegularFile == true) copyFile(c, ct)
+            else transfer(c, ct, if (cIsDir) null else c.length())
         }
     }
 
@@ -250,12 +255,14 @@ internal class CopyEngine(
         val parent = target.absoluteFile.parentFile ?: throw IOException("Geçersiz hedef: ${target.path}")
         val length = src.length()
         val modified = src.lastModified()
-        Space.require(parent, length)
+        if (length >= CHECK_SPACE_FROM) Space.require(parent, length)
         val existed = Trees.present(target)
         val tmp = TempFiles.create(parent)
+        var inPlace = false
         try {
             var n = 0L
             var synced = true
+            val later = move && length < SYNC_LATER_BELOW
             FileInputStream(src).use { input ->
                 FileOutputStream(tmp).use { output ->
                     while (true) {
@@ -269,16 +276,36 @@ internal class CopyEngine(
                     output.flush()
                     // Kaynak silinecekse veri gerçekten diske inmiş olmalı (SD kart, USB). İnmediyse kopya
                     // kalır ama kaynak silinmez: elde kesin sağlam tek hâl odur.
-                    if (move) synced = try { fs.sync(output); true } catch (_: IOException) { false }
+                    // Küçük dosyalar öğenin sonunda topluca indirilir ([syncSmall]): tek tek beklemek çok yavaş.
+                    if (move && !later) synced = trySync(output, target)
                 }
             }
             if (n < length || tmp.length() != n) throw IOException("Kopya doğrulanamadı: ${src.name}")
             if (modified > 0) tmp.setLastModified(modified)
-            if (!replace(tmp, target)) throw IOException("Hedef yazılamadı: ${target.absolutePath}")
+            if (!(if (existed) replace(tmp, target) else fs.rename(tmp, target))) throw IOException("Hedef yazılamadı: ${target.absolutePath}")
+            inPlace = true
             if (!existed) created.add(target)
-            if (move) { if (synced) copied.add(Copied(src, n, modified)) else unsynced++ }
+            if (move) { if (synced) copied.add(Copied(src, n, modified, if (later) target else null)) else unsynced++ }
         } finally {
-            TempFiles.release(tmp)
+            if (inPlace) TempFiles.placed(tmp) else TempFiles.release(tmp)
+        }
+    }
+
+    private fun trySync(out: FileOutputStream, file: File): Boolean = try { fs.sync(out, file); true } catch (_: IOException) { false }
+
+    /** Kaynaklar silinmeden önce küçük kopyaları diske indir; inmeyenin kaynağı listeden çıkar, yerinde kalır. */
+    private fun syncSmall() {
+        val it = copied.iterator()
+        while (it.hasNext()) {
+            val c = it.next()
+            val t = c.target ?: continue
+            if (ctx.isCancelled) cancelled()
+            val ok = try {
+                FileOutputStream(t, true).use { o -> trySync(o, t) } && t.length() == c.length
+            } catch (_: IOException) {
+                false
+            }
+            if (!ok) { it.remove(); unsynced++ }
         }
     }
 
@@ -306,6 +333,9 @@ internal class CopyEngine(
 
     companion object {
         private const val BUFFER = 256 * 1024
+        /** Bundan küçük dosyada boş yer ayrıca sorulmaz: yer biterse yazma zaten hata verir ve geri alınır. */
+        private const val CHECK_SPACE_FROM = 1024L * 1024
+        private const val SYNC_LATER_BELOW = 1024L * 1024
 
         /** Bir dosyayı atomik olarak değiştir: önce yeni içerik yazılır, sonra tek adımda yerine konur. */
         fun writeAtomically(target: File, write: (FileOutputStream) -> Unit) {
