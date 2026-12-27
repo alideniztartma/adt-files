@@ -1,0 +1,45 @@
+Performing Streamed Install
+Success
+örnek dosya: 3000 60 6 | ['Alarms', 'Android', 'Arsivler', 'Audiobooks', 'Buyuk', 'DCIM', 'Ders', 'Documents', 'Download', 'Hedef', 'Movies', 'Music', 'Notifications', 'Pictures', 'Podcasts', 'Recordings', 'Ringtones']
+açılış (ms): [2171, 2544, 1929, 2240, 1802, 1793] ortanca 2171
+TAMAM  ana klasör açıldı 
+akıcılık fotoğraf listesi kare 104 takılan 99 (95.19%) 50% 77 90% 150 99% 150
+akıcılık dosya listesi kare 100 takılan 87 (87.00%) 50% 77 90% 150 99% 450
+çökme yok: gezinme
+   bulunamadı: Buraya yapıştır | ekranda: ['Menü', 'Ara', 'Sırala', 'Izgara görünümü', 'Menü', 'Hedef', '0 öğe', '/', '/', 'sdcard', '/', 'Hedef', 'Klasör boş', 'Burada dosya yok. Gizli dosyalar gizleniyor olabilir.', 'Oluştur', '1 öğe kopyalanacak', 'VAZGEÇ', 'BURAYA YAPIŞTIR']
+!!! OLMADI klasör kopyalandı, içeriği aynı 
+TAMAM  geçici klasör kalmadı []
+!!! OLMADI telefonun dosya dizini kopyayı görüyor 0
+TAMAM  dizinde geçici ad yok 
+   bulunamadı: Buraya yapıştır | ekranda: ['Menü', 'Ara', 'Sırala', 'Izgara görünümü', 'Menü', 'Hedef', '0 öğe', '/', '/', 'sdcard', '/', 'Hedef', 'Klasör boş', 'Burada dosya yok. Gizli dosyalar gizleniyor olabilir.', 'Oluştur', '1 öğe kopyalanacak', 'VAZGEÇ', 'BURAYA YAPIŞTIR']
+TAMAM  öldürülünce yarım klasör görünmüyor gizli geçici: 0
+TAMAM  kaynak eksiksiz 
+TAMAM  yeniden açılınca geçici klasör silindi []
+çökme yok: kopyalama
+bırakılan yer (KB): ['5988']
+   bulunamadı: Buraya yapıştır | ekranda: ['Menü', 'Ara', 'Sırala', 'Izgara görünümü', 'Menü', 'Hedef', '0 öğe', '/', '/', 'sdcard', '/', 'Hedef', 'Klasör boş', 'Burada dosya yok. Gizli dosyalar gizleniyor olabilir.', 'Oluştur', '1 öğe kopyalanacak', 'VAZGEÇ', 'BURAYA YAPIŞTIR']
+TAMAM  yer yokken yarım kopya yok 
+!!! OLMADI yer yok diye söylüyor 
+   bulunamadı: Fizik notları.txt | ekranda: ['odev.zip', '5,63 MB · 27 Ara 2026 08:36', 'Görüntüle', 'Buraya çıkar', './odev/ klasörüne çıkar', 'Çıkar…', 'Test et', 'Kopyala', 'Kes', 'Kopyala…', 'Klasör seç', 'Taşı…', 'Klasör seç', 'Yeniden adlandır', 'Sil', 'Sıkıştır…']
+çökme yok: arşiv düzenleme
+   bulunamadı: sifreli.7z | ekranda: ['odev.zip', '5,63 MB · 27 Ara 2026 08:36', 'Görüntüle', 'Buraya çıkar', './odev/ klasörüne çıkar', 'Çıkar…', 'Test et', 'Kopyala', 'Kes', 'Kopyala…', 'Klasör seç', 'Taşı…', 'Klasör seç', 'Yeniden adlandır', 'Sil', 'Sıkıştır…']
+   bulunamadı: Aç | ekranda: ['odev.zip', '5,63 MB · 27 Ara 2026 08:36', 'Görüntüle', 'Buraya çıkar', './odev/ klasörüne çıkar', 'Çıkar…', 'Test et', 'Kopyala', 'Kes', 'Kopyala…', 'Klasör seç', 'Taşı…', 'Klasör seç', 'Yeniden adlandır', 'Sil', 'Sıkıştır…']
+!!! OLMADI şifreli arşiv açıldı 
+!!! OLMADI ikinci açışta şifre sormadı 
+   bulunamadı: hepsi.zip | ekranda: ['sifreli.7z', '3,25 MB · 27 Ara 2026 08:36', 'Görüntüle', 'Buraya çıkar', './sifreli/ klasörüne çıkar', 'Çıkar…', 'Test et', 'Kopyala', 'Kes', 'Kopyala…', 'Klasör seç', 'Taşı…', 'Klasör seç', 'Yeniden adlandır', 'Sil', 'Sıkıştır…']
+   bulunamadı: ./hepsi/ klasörüne çıkar | ekranda: ['sifreli.7z', '3,25 MB · 27 Ara 2026 08:36', 'Görüntüle', 'Buraya çıkar', './sifreli/ klasörüne çıkar', 'Çıkar…', 'Test et', 'Kopyala', 'Kes', 'Kopyala…', 'Klasör seç', 'Taşı…', 'Klasör seç', 'Yeniden adlandır', 'Sil', 'Sıkıştır…']
+3066 dosyalık zip çıkarma (sn): 90.8
+!!! OLMADI zip eksiksiz çıktı 
+çökme yok: arşiv çıkarma
+   bulunamadı: kitap.pdf | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Tümünü seç | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Diğer | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Toplu ad değiştir… | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Menü | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Depolama | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Aynı dosyaları bul | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Menü | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Ayarlar | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+   bulunamadı: Menü | ekranda: ['Şifre gerekli', 'sifreli.7z', 'Bu arşiv şifreli. Devam etmek için şifreyi yazın.', 'Şifreyi göster', 'VAZGEÇ', 'TAMAM']
+çökme yok: araçlar
+SONUÇ 7 / 13 | olmayan: ['klasör kopyalandı, içeriği aynı', 'telefonun dosya dizini kopyayı görüyor', 'yer yok diye söylüyor', 'şifreli arşiv açıldı', 'ikinci açışta şifre sormadı', 'zip eksiksiz çıktı']
