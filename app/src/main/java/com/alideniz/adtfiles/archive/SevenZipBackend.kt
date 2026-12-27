@@ -272,7 +272,9 @@ internal object SevenZipBackend {
                 part?.discard()
                 return
             }
-            if (extractOperationResult == ExtractOperationResult.OK) {
+            // Şifreli yazılmış boş dosya: 7-Zip'in sağlama denetimi yanılıyor, içerik ise zaten yok.
+            val empty = entries[idx]?.let { it.encrypted && it.size == 0L } == true && (part == null || part.file.length() == 0L)
+            if (extractOperationResult == ExtractOperationResult.OK || empty) {
                 if (part != null) {
                     val target = targets[idx]
                     if (target != null) {
@@ -333,7 +335,7 @@ internal object SevenZipBackend {
             }
             for (e in raw) {
                 if (e.isDir || done.contains(e.path)) continue
-                val t = resolver.target(e.path, false) ?: continue
+                val t = resolver.target(e.path, false, e.size, e.modified) ?: continue
                 targets[e.index] = t
                 entries[e.index] = e
                 if (e.encrypted) needPassword = true
@@ -593,11 +595,20 @@ internal object SevenZipBackend {
         val tmp = partFileFor(original)
         var expected = 0
         var secret = false
+        /** Yenisinde bulunması gerekenler: yol → (boyut, sağlama). Yeni dosyanın sağlaması bilinmez. */
+        val want = HashMap<String, Pair<Long, Long?>>()
         try {
             openRaw(path, password).use { op ->
                 val raw = rawEntries(op, ArchiveEngine.baseName(original.name))
                 val plan = makePlan(raw) ?: return
                 expected = plan.size
+                val byIndex = raw.associateBy { it.index }
+                for (u in plan) when (u) {
+                    is Upd.Keep -> byIndex[u.old]?.let { if (!it.isDir) want[it.path] = it.size to it.crc }
+                    is Upd.Rename -> byIndex[u.old]?.let { if (!it.isDir) want[u.newPath] = it.size to it.crc }
+                    is Upd.NewFile -> want[normEntryPath(u.path)] = u.file.length() to null
+                    is Upd.NewDir -> Unit
+                }
                 ctx.ensureActive()
                 val adding = plan.filterIsInstance<Upd.NewFile>()
                 Space.require(original.absoluteFile.parentFile ?: original, original.length() + adding.sumOf { it.file.length() })
@@ -632,7 +643,14 @@ internal object SevenZipBackend {
             // Yenisi açılıyor ve beklenen sayıda girdi içeriyorsa tek adımda eskisinin yerine geçer.
             val got = try {
                 if (expected == 0) 0 // boş kalan arşiv: bazı biçimlerde açılacak bir şey yok
-                else openRaw(tmp.path, password).use { it.archive.getNumberOfItems() }
+                else openRaw(tmp.path, password).use { op ->
+                    for (e in rawEntries(op, "")) {
+                        if (e.isDir) continue
+                        val (size, crc) = want[e.path] ?: throw IOException("beklenmeyen girdi")
+                        if (e.size != size || (crc != null && e.crc != null && crc != e.crc)) throw IOException("${e.name} farklı")
+                    }
+                    op.archive.getNumberOfItems()
+                }
             } catch (e: Exception) {
                 throw IOException("Yeni arşiv doğrulanamadı; eskisi olduğu gibi duruyor", e)
             }

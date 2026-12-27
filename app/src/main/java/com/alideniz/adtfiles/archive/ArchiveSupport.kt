@@ -9,6 +9,7 @@ import com.alideniz.adtfiles.core.Trees
 import com.alideniz.adtfiles.core.formatBytes
 import com.alideniz.adtfiles.ops.ConflictAction
 import com.alideniz.adtfiles.ops.ConflictDecision
+import com.alideniz.adtfiles.ops.ConflictDetail
 import com.alideniz.adtfiles.ops.CopyEngine
 import com.alideniz.adtfiles.ops.OverwriteMode
 import com.alideniz.adtfiles.ops.TaskContext
@@ -217,7 +218,7 @@ internal abstract class TargetResolver(base: File) {
     var linksSkipped = 0
 
     /** null → bu girdi çıkarılmayacak. */
-    abstract suspend fun target(entryPath: String, isDir: Boolean): File?
+    abstract suspend fun target(entryPath: String, isDir: Boolean, size: Long = -1, modified: Long = 0): File?
 
     /** Zip bombası kuşkusunda kullanıcıya sor; vazgeçerse iptal. */
     protected abstract suspend fun confirmBomb(unpacked: Long, packed: Long)
@@ -304,15 +305,15 @@ internal class DestResolver(
         if (!go) throw cancelled()
     }
 
-    override suspend fun target(entryPath: String, isDir: Boolean): File? {
+    override suspend fun target(entryPath: String, isDir: Boolean, size: Long, modified: Long): File? {
         val key = (if (isDir) "D:" else "F:") + entryPath
         if (cache.containsKey(key)) return cache[key]
-        val r = compute(entryPath, isDir)
+        val r = compute(entryPath, isDir, size, modified)
         cache[key] = r
         return r
     }
 
-    private suspend fun compute(entryPath: String, isDir: Boolean): File? {
+    private suspend fun compute(entryPath: String, isDir: Boolean, size: Long, modified: Long): File? {
         val path = normEntryPath(entryPath)
         if (path.isEmpty() || path !in selection) return null
         var rel = path
@@ -335,16 +336,17 @@ internal class DestResolver(
             if (staged != null) direct.add(f)
             return f
         }
-        val action = applyAll ?: when (overwrite) {
+        val detail = if (f.isDirectory) null else ConflictDetail(f.length(), f.lastModified(), size, modified)
+        val action = (applyAll ?: when (overwrite) {
             OverwriteMode.OVERWRITE -> ConflictAction.OVERWRITE
             OverwriteMode.SKIP -> ConflictAction.SKIP
             OverwriteMode.RENAME -> ConflictAction.RENAME
             OverwriteMode.ASK -> {
-                val d: ConflictDecision = ctx.askConflict(f.name, f.isDirectory)
+                val d: ConflictDecision = ctx.askConflict(f.name, f.isDirectory, detail)
                 if (d.applyToAll) applyAll = d.action
                 d.action
             }
-        }
+        }).settle(detail)
         return when (action) {
             ConflictAction.OVERWRITE -> when {
                 isLocked -> renamed(f)
@@ -353,7 +355,7 @@ internal class DestResolver(
             }
             ConflictAction.SKIP -> { skipped++; null }
             ConflictAction.RENAME -> renamed(f)
-            ConflictAction.CANCEL -> throw cancelled()
+            ConflictAction.CANCEL, ConflictAction.NEWER -> throw cancelled()
         }
     }
 
@@ -406,7 +408,7 @@ internal class DestResolver(
 /** Tek girdiyi sabit dosyaya çıkaran çözücü (önizleme önbelleği için). */
 internal class SingleResolver(entryPath: String, private val out: File) : TargetResolver(out.parentFile ?: out) {
     private val want = normEntryPath(entryPath)
-    override suspend fun target(entryPath: String, isDir: Boolean): File? =
+    override suspend fun target(entryPath: String, isDir: Boolean, size: Long, modified: Long): File? =
         if (!isDir && normEntryPath(entryPath) == want) out else null
     override suspend fun confirmBomb(unpacked: Long, packed: Long): Unit =
         throw IOException("Bu dosya açılınca aşırı büyüyor; önizleme yerine çıkarmayı kullan")
@@ -419,7 +421,7 @@ internal class SilentContext(private val cancelled: () -> Boolean) : TaskContext
 
     override fun progress(done: Long, total: Long, current: String) {}
     override val isCancelled: Boolean get() = cancelled()
-    override suspend fun askConflict(name: String, isDir: Boolean): ConflictDecision =
+    override suspend fun askConflict(name: String, isDir: Boolean, detail: com.alideniz.adtfiles.ops.ConflictDetail?): ConflictDecision =
         ConflictDecision(ConflictAction.OVERWRITE, true)
     override suspend fun askPassword(archiveName: String, wrongBefore: Boolean): String? = null
     override fun note(message: String) {}

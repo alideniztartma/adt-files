@@ -37,7 +37,12 @@ import com.alideniz.adtfiles.ui.screens.AccessPermissionScreen
 import com.alideniz.adtfiles.ui.screens.AnalysisContent
 import com.alideniz.adtfiles.ui.screens.RecentContent
 import com.alideniz.adtfiles.ui.screens.SettingsScreen
+import com.alideniz.adtfiles.ui.dialogs.BatchRenameDialog
+import com.alideniz.adtfiles.ui.dialogs.SplitFileDialog
+import com.alideniz.adtfiles.ops.ConflictDetail
+import com.alideniz.adtfiles.ops.TaskManager
 import com.alideniz.adtfiles.ui.screens.TrashContent
+import com.alideniz.adtfiles.ui.screens.TwinsContent
 import com.alideniz.adtfiles.ui.theme.AdtGreen
 import com.alideniz.adtfiles.ui.theme.AdtTheme
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -153,6 +158,16 @@ class ScreensTest {
         shot("13-klasor-sec", light, dark, ready = ::listed) { AppRoot(state) }
         rule.runOnUiThread { state.properties(listOf(File(root, "Download/liste.txt").path)) }
         shot("14-ozellikler", light, big, ready = ::listed) { AppRoot(state) }
+        val photos = (1..9).map { File(root, "Download/Alt klasör/IMG_2026120$it.jpg").apply { writeText("x") } }
+        rule.runOnUiThread { state.dialog = null }
+        shot("15-toplu-ad") { Box(Modifier.fillMaxSize()) { BatchRenameDialog(photos.map { it.path }, {}) {} } }
+        shot("16-bol", light, dark) { Box(Modifier.fillMaxSize()) { SplitFileDialog(File(root, "Download/yedek-2026-12.7z"), {}) {} } }
+        val id = TaskManager.start(TaskKind.COPY, "Kopyalanıyor") {
+            askConflict("Fizik notları (2).pdf", false, ConflictDetail(1_100_000, NOW - 86_400_000L * 9, 1_340_000, NOW)); null
+        }
+        waitFor { TaskManager.tasks.value.any { it.id == id && it.question != null } }
+        shot("17-ayni-ad", ready = ::listed) { AppRoot(state) }
+        TaskManager.cancel(id)
         rule.runOnUiThread { state.dialog = null }
     }
 
@@ -189,13 +204,24 @@ class ScreensTest {
         shot("32-analiz") { AnalysisContent(state, root.path, report, 0 to 0L, vol) {} }
         shot("33-analiz-tariyor", light) { AnalysisContent(state, root.path, null, 18_234 to 42_000_000_000, vol) {} }
 
+        File(root, "Download/Fizik notları (2).pdf").copyTo(File(root, "Music/Fizik notları (2) kopya.pdf"))
+        File(root, "Download/tablo.xlsx").copyTo(File(root, "Download/Alt klasör/tablo.xlsx"))
+        waitForTwins()
+        shot("37-ayni-dosyalar") { TwinsContent(state, root.path, state.duplicates!!.second.first().files.drop(1).map { it.path }.toSet(), emptySet(), 32.dp) {} }
+
         val recent = root.walkTopDown().filter { it.isFile && !it.path.contains("/.") }.map { FileRepo.toItem(it) }.sortedByDescending { it.modified }.toList()
         shot("34-son-dosyalar") { RecentContent(state, recent, false) }
         shot("35-belgeler") { CategoryContent(state, Category.DOC, recent.filter { it.kind in Category.DOC.kinds }, false) }
         shot("36-gorseller", light, dark) { CategoryContent(state, Category.IMAGE, recent.filter { it.kind in Category.IMAGE.kinds }, false) }
     }
 
+    private fun waitForTwins() {
+        state.duplicates = root.path to com.alideniz.adtfiles.core.Duplicates.find(root)
+        assertEquals("iki çift aynı dosya", 2, state.duplicates!!.second.size)
+    }
+
     @Test fun ayarlarVeIzin() {
+        com.alideniz.adtfiles.data.PasswordBook.saved.value = listOf("tatil2026", "okul")
         shot("40-ayarlar") { SettingsScreen {} }
         shot("42-ayarlar-gorunum") { SettingsScreen("LOOK") {} }
         shot("43-ayarlar-dosyalar", light, dark) { SettingsScreen("FILES") {} }

@@ -17,6 +17,7 @@ import com.alideniz.adtfiles.data.TrashStore
 import com.alideniz.adtfiles.ops.ApkIconFetcher
 import com.alideniz.adtfiles.ops.FileOps
 import com.alideniz.adtfiles.ops.TaskManager
+import com.alideniz.adtfiles.data.PasswordBook
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,12 +33,15 @@ class AdtFilesApp : Application(), ImageLoaderFactory {
         runCatching { com.alideniz.adtfiles.archive.ArchiveEngine.init(this) }
         TaskManager.init(this)
         TempFiles.init(File(filesDir, "yarim_kalanlar.txt"))
+        com.alideniz.adtfiles.archive.ArchiveEngine.knownPasswords = { PasswordBook.candidates(it) }
+        com.alideniz.adtfiles.archive.ArchiveEngine.onPasswordWorked = { path, p -> PasswordBook.remember(path, p) }
         cleanUp()
     }
 
     /** Açılışta, arayüzü bekletmeden: yarım kalmış işlerin artıkları, süresi dolan çöp, eski önizlemeler. */
     private fun cleanUp() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { PasswordBook.init(this@AdtFilesApp) }
             runCatching { TempFiles.sweep() }
             runCatching {
                 // Arşivden açılan dosyalar (şifreli arşivlerinkiler dahil) önbellekte açık hâlde durur.

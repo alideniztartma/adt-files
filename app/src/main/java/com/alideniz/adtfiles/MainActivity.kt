@@ -29,6 +29,7 @@ import com.alideniz.adtfiles.core.SafePath
 import com.alideniz.adtfiles.data.FileRepo
 import com.alideniz.adtfiles.data.Prefs
 import com.alideniz.adtfiles.ops.FileOps
+import com.alideniz.adtfiles.ops.Launcher
 import com.alideniz.adtfiles.ui.AppDialog
 import com.alideniz.adtfiles.ui.AppRoot
 import com.alideniz.adtfiles.ui.AppState
@@ -179,6 +180,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         intent ?: return
+        // Ana ekrandaki klasör kısayolu
+        intent.getStringExtra(Launcher.EXTRA_DIR)?.let { dir ->
+            if (File(dir).isDirectory) state.goToDir(dir) else state.toast("Klasör artık yok: ${File(dir).name}")
+            return
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return

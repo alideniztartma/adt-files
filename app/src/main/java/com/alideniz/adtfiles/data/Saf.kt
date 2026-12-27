@@ -289,7 +289,9 @@ object Saf {
                 OverwriteMode.OVERWRITE -> ConflictAction.OVERWRITE
                 OverwriteMode.SKIP -> ConflictAction.SKIP
                 OverwriteMode.RENAME -> ConflictAction.RENAME
-                OverwriteMode.ASK -> sticky ?: ctx.askConflict(name, isDirAny(target)).also { if (it.applyToAll) sticky = it.action }.action
+                OverwriteMode.ASK -> (sticky ?: ctx.askConflict(name, isDirAny(target)).also { if (it.applyToAll) sticky = it.action }.action)
+                    // Kapalı klasörlerde tarih karşılaştırılmaz: "yeniyse yaz" güvenli tarafta kalıp atlar, klasörü birleştirir
+                    .let { if (it == ConflictAction.NEWER && isDir && isDirAny(target)) ConflictAction.OVERWRITE else it.settle(null) }
             }
             return when (action) {
                 ConflictAction.OVERWRITE -> {
@@ -298,7 +300,7 @@ object Saf {
                 }
                 ConflictAction.SKIP -> null
                 ConflictAction.RENAME -> uniqueAny(dir, name, isDir)
-                ConflictAction.CANCEL -> throw CancellationException("İptal edildi")
+                ConflictAction.CANCEL, ConflictAction.NEWER -> throw CancellationException("İptal edildi")
             }
         }
 

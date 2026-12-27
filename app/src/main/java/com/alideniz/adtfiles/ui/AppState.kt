@@ -15,6 +15,8 @@ import com.alideniz.adtfiles.archive.ArchiveEntry
 import com.alideniz.adtfiles.archive.ArchiveInfo
 import com.alideniz.adtfiles.archive.CompressOptions
 import com.alideniz.adtfiles.archive.ExtractOptions
+import com.alideniz.adtfiles.core.BatchRename
+import com.alideniz.adtfiles.core.DuplicateGroup
 import com.alideniz.adtfiles.core.StorageReport
 import com.alideniz.adtfiles.data.Clipboard
 import com.alideniz.adtfiles.data.FileItem
@@ -26,6 +28,7 @@ import com.alideniz.adtfiles.data.StorageVolumeInfo
 import com.alideniz.adtfiles.data.TrashStore
 import com.alideniz.adtfiles.ops.FileOps
 import com.alideniz.adtfiles.ops.Launcher
+import com.alideniz.adtfiles.ops.SplitJoin
 import com.alideniz.adtfiles.ops.TaskKind
 import com.alideniz.adtfiles.ops.TaskManager
 import com.alideniz.adtfiles.ops.TaskState
@@ -87,6 +90,8 @@ sealed interface AppDialog {
     data class EntryProps(val info: ArchiveInfo, val entry: ArchiveEntry) : AppDialog
     data class ArchiveSummary(val info: ArchiveInfo) : AppDialog
     data object About : AppDialog
+    data class BatchRename(val paths: List<String>) : AppDialog
+    data class SplitFile(val path: String) : AppDialog
 }
 
 /** Kökte çizilen alt sayfalar (menüler). */
@@ -145,6 +150,17 @@ class AppState(val activity: ComponentActivity, startDir: String) {
 
     /** Son depolama analizi: klasöre girip dönünce yeniden taranmasın. */
     var analysis by mutableStateOf<Pair<String, StorageReport<FileKind>>?>(null)
+
+    /** Son "aynı dosyalar" taraması. */
+    var duplicates by mutableStateOf<Pair<String, List<DuplicateGroup>>?>(null)
+
+    /** Arşivin içinden açılmış dosya: değişirse arşive geri kaydetmek önerilir. */
+    class ArchiveEdit(val archive: String, val entry: String, val file: File, val password: String?) {
+        private val size = file.length()
+        private val time = file.lastModified()
+        val changed: Boolean get() = file.isFile && (file.length() != size || file.lastModified() != time)
+    }
+    var archiveEdit: ArchiveEdit? = null
 
     /** Klasör başına kaydırma konumu: (ilk görünen indeks, kayma). */
     val scrollMemory = HashMap<String, Pair<Int, Int>>()
@@ -502,6 +518,59 @@ class AppState(val activity: ComponentActivity, startDir: String) {
                     r.onSuccess { selection = emptySet(); refresh() }
                         .onFailure { toast(it.message ?: "Yeniden adlandırılamadı") }
                 }
+            }
+        }
+    }
+
+    fun batchRename(paths: List<String>) {
+        // Ekrandaki sırayla numaralansın
+        val order = currentItems.withIndex().associate { it.value.path to it.index }
+        dialog = AppDialog.BatchRename(paths.sortedBy { order[it] ?: Int.MAX_VALUE })
+    }
+
+    fun startBatchRename(pairs: List<Pair<File, String>>) {
+        selection = emptySet()
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { BatchRename.apply(pairs) } }
+            r.onSuccess { toast("$it ad değişti") }.onFailure { toast(it.message ?: "Adlar değiştirilemedi") }
+            refresh()
+        }
+    }
+
+    fun startSplit(path: String, partSize: Long) {
+        TaskManager.start(TaskKind.OTHER, "“${nameOf(path)}” bölünüyor") {
+            val first = SplitJoin.split(File(path), partSize, this)
+            note("Parçalar hazır")
+            first.path
+        }
+    }
+
+    fun startJoin(path: String) {
+        TaskManager.start(TaskKind.OTHER, "Parçalar birleştiriliyor") {
+            val out = SplitJoin.join(File(path), this)
+            note(out.name)
+            out.path
+        }
+    }
+
+    /** Klasörü telefonun ana ekranına koyar; onay penceresini ana ekran uygulaması gösterir. */
+    fun pinToHome(path: String) {
+        if (!Launcher.pinFolder(activity, path)) toast("Bu ana ekran kısayol eklemeyi desteklemiyor")
+    }
+
+    /** Arşivden açılan dosya düzenlendiyse geri kaydetmeyi önerir. */
+    fun checkArchiveEdit(archive: String) {
+        val e = archiveEdit?.takeIf { it.archive == archive && it.changed } ?: return
+        archiveEdit = null
+        val name = nameOf(e.entry)
+        dialog = AppDialog.Confirm(
+            "Arşive kaydedilsin mi?",
+            "“$name” dosyasını değiştirdin. Kaydedersen arşivdeki eskisinin yerine geçer; vazgeçersen değişiklik kaybolur.",
+            "Kaydet",
+        ) {
+            TaskManager.start(TaskKind.ARCHIVE_EDIT, "“$name” arşive kaydediliyor") {
+                ArchiveEngine.replaceEntry(e.archive, e.entry, e.file, e.password, this)
+                e.archive
             }
         }
     }

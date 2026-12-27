@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -223,6 +226,7 @@ private fun TdConflictDialog(task: TaskState, q: TaskQuestion.Conflict) {
         buttons = {
             Column(Modifier.fillMaxWidth()) {
                 MenuRow(AdtIcons.Refresh, "Üzerine yaz", { answer(ConflictAction.OVERWRITE) }, tint = c.accentText)
+                if (q.detail != null) MenuRow(AdtIcons.History, "Yeniyse üzerine yaz", { answer(ConflictAction.NEWER) }, detail = "eskiyse atla")
                 MenuRow(AdtIcons.ChevronRight, "Atla", { answer(ConflictAction.SKIP) })
                 MenuRow(AdtIcons.Rename, "Yeniden adlandır", { answer(ConflictAction.RENAME) }, detail = "ad (1)")
                 MenuRow(AdtIcons.Close, "İptal", { answer(ConflictAction.CANCEL) }, tint = c.muted)
@@ -235,9 +239,27 @@ private fun TdConflictDialog(task: TaskState, q: TaskQuestion.Conflict) {
             if (q.isDir) "Hedefte aynı adlı bir klasör var. Ne yapılsın?" else "Hedefte aynı adlı bir dosya var. Ne yapılsın?",
             AdtTheme.type.body,
         )
+        q.detail?.let { d ->
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TdSide("Hedefteki", d.oldSize, d.oldModified, d.oldModified > d.newModified + 2000, Modifier.weight(1f))
+                TdSide("Gelen", d.newSize, d.newModified, d.newModified > d.oldModified + 2000, Modifier.weight(1f))
+            }
+        }
         Spacer(Modifier.height(6.dp))
         ToggleRow("Hepsine uygula", applyAll, { applyAll = it }, subtitle = "Bu işteki sonraki çakışmalar için de")
         Line()
+    }
+}
+
+/** Çakışan dosyalardan birinin boyutu ve tarihi; yeni olan işaretlenir. */
+@Composable
+private fun TdSide(label: String, size: Long, modified: Long, newer: Boolean, modifier: Modifier) {
+    val c = AdtTheme.colors
+    Column(modifier.clip(AdtTheme.shape).background(c.surface).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Txt(if (newer) "$label · yeni" else label, AdtTheme.type.caption, color = if (newer) c.accentText else c.muted, maxLines = 1)
+        Txt(if (size >= 0) FileRepo.formatSize(size) else "?", AdtTheme.type.bodyStrong, maxLines = 1)
+        Txt(if (modified > 0) FileRepo.formatDate(modified) else "tarih yok", AdtTheme.type.caption, color = c.muted, maxLines = 2)
     }
 }
 

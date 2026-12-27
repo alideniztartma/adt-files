@@ -42,6 +42,10 @@ import com.alideniz.adtfiles.ui.components.ToggleRow
 import com.alideniz.adtfiles.ui.components.Txt
 import com.alideniz.adtfiles.ui.components.fileItemSubtitle
 import com.alideniz.adtfiles.ui.dialogs.ArchiveEntryPropertiesDialog
+import com.alideniz.adtfiles.archive.Volumes
+import com.alideniz.adtfiles.data.Saf
+import com.alideniz.adtfiles.ui.dialogs.BatchRenameDialog
+import com.alideniz.adtfiles.ui.dialogs.SplitFileDialog
 import com.alideniz.adtfiles.ui.dialogs.CompressDialog
 import com.alideniz.adtfiles.ui.dialogs.ExtractDialog
 import com.alideniz.adtfiles.ui.dialogs.FolderPickerDialog
@@ -53,6 +57,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /* Bağlam menüleri (alt sayfalar) ve kökteki diyaloglar. */
+
+/** Bundan küçük dosyayı bölmenin anlamı yok; menüyü uzatmasın. */
+private const val SPLIT_FROM = 8L * 1024 * 1024
 
 private val MENU_SPLIT_EXTS = setOf("apks", "xapk", "apkm")
 
@@ -128,6 +135,7 @@ fun AppSheetLayer(state: AppState) {
                 Line()
                 MenuRow(AdtIcons.Bookmark, if (Prefs.isBookmarked(d)) "Yer iminden kaldır" else "Yer imine ekle", act { state.toggleBookmark(d) })
                 MenuRow(AdtIcons.Link, "Yolu kopyala", act { state.copyPath(d) })
+                if (!Saf.isRestricted(d)) MenuRow(AdtIcons.Home, "Ana ekrana ekle", act { state.pinToHome(d) }, detail = "Kısayol")
                 MenuRow(AdtIcons.Compress, "Bu klasörü sıkıştır", act { state.compress(listOf(d)) })
                 MenuRow(AdtIcons.Stats, "Burada ne yer kaplıyor?", act { state.openTool(Screen.Analysis(d)) })
                 MenuRow(AdtIcons.Info, "Klasör özellikleri", act { state.properties(listOf(d)) })
@@ -152,6 +160,7 @@ fun AppSheetLayer(state: AppState) {
                 val paths = s.paths
                 val single = paths.singleOrNull()
                 if (single != null) MenuRow(AdtIcons.Rename, "Yeniden adlandır", act { state.rename(single) })
+                else if (paths.none { Saf.isRestricted(it) }) MenuRow(AdtIcons.Rename, "Toplu ad değiştir…", act { state.batchRename(paths) })
                 MenuRow(AdtIcons.Copy, "Kopyala…", act { state.copyTo(paths, move = false) })
                 MenuRow(AdtIcons.Cut, "Taşı…", act { state.copyTo(paths, move = true) })
                 MenuRow(AdtIcons.Share, "Paylaş", act { state.share(paths) })
@@ -222,7 +231,12 @@ private fun CommonFileRows(state: AppState, item: FileItem, act: (() -> Unit) ->
     MenuRow(AdtIcons.Trash, "Sil", act { state.delete(list) })
     MenuRow(AdtIcons.Compress, "Sıkıştır…", act { state.compress(list) })
     if (!item.isDir) MenuRow(AdtIcons.Share, "Paylaş", act { state.share(list) })
+    if (!item.isDir && !Saf.isRestricted(p)) {
+        if (Volumes.isNumberedPart(item.name)) MenuRow(AdtIcons.Compress, "Parçaları birleştir", act { state.startJoin(p) })
+        else if (item.size > SPLIT_FROM) MenuRow(AdtIcons.Split, "Parçalara böl…", act { state.dialog = AppDialog.SplitFile(p) })
+    }
     MenuRow(AdtIcons.Link, "Yolu kopyala", act { state.copyPath(p) })
+    if (item.isDir && !Saf.isRestricted(p)) MenuRow(AdtIcons.Home, "Ana ekrana ekle", act { state.pinToHome(p) })
     MenuRow(AdtIcons.Bookmark, if (Prefs.isBookmarked(p)) "Yer iminden kaldır" else "Yer imine ekle", act { state.toggleBookmark(p) })
     MenuRow(AdtIcons.Info, "Özellikler", act { state.properties(list) })
 }
@@ -310,6 +324,8 @@ fun AppDialogLayer(state: AppState) {
             is AppDialog.EntryProps -> ArchiveEntryPropertiesDialog(d.info, d.entry, dismiss)
             is AppDialog.ArchiveSummary -> ArchiveSummaryDialog(d.info, dismiss)
             AppDialog.About -> AboutAppDialog(dismiss)
+            is AppDialog.BatchRename -> BatchRenameDialog(d.paths, dismiss) { pairs -> state.dialog = null; state.startBatchRename(pairs) }
+            is AppDialog.SplitFile -> SplitFileDialog(File(d.path), dismiss) { part -> state.dialog = null; state.startSplit(d.path, part) }
         }
     }
 }

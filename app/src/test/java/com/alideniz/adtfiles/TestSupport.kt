@@ -23,7 +23,7 @@ class FakeCtx(
 
     override fun progress(done: Long, total: Long, current: String) { if (done >= cancelAfter) cancelled = true }
     override val isCancelled: Boolean get() = cancelled
-    override suspend fun askConflict(name: String, isDir: Boolean): ConflictDecision {
+    override suspend fun askConflict(name: String, isDir: Boolean, detail: com.alideniz.adtfiles.ops.ConflictDetail?): ConflictDecision {
         conflicts.add(name)
         return ConflictDecision(conflict, applyAll)
     }

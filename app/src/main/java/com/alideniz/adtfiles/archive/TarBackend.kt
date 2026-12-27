@@ -240,7 +240,7 @@ internal object TarBackend {
                     continue
                 }
                 if (!t.isFile()) continue
-                val target = resolver.target(path0, false) ?: continue
+                val target = resolver.target(path0, false, t.getSize(), t.getModTime()?.time ?: 0L) ?: continue
                 writeEntry(s, tin, target, t.getModTime()?.time ?: 0L, if (t.isSparse()) -1L else t.getSize(), resolver, ctx, total)
                 // Aynı yol iki kez geçiyorsa (tar'a sonradan eklenmiş yeni sürüm) sonuncusu geçerlidir.
                 if (done.add(path0)) count++

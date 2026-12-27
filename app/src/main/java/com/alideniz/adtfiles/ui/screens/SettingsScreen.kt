@@ -117,7 +117,7 @@ private enum class StPage(val title: String, val hint: String, val icon: ImageVe
     LOOK("Görünüm", "Tema, renk, köşeler, yazı boyutu", AdtIcons.Palette),
     FILES("Dosyalar", "Liste, açılış klasörü, gizli dosyalar", AdtIcons.Folder),
     TRASH("Silme ve çöp kutusu", "Onay, geri alma süresi", AdtIcons.Trash),
-    ARCHIVES("Arşivler", "Biçim, düzey, kodlama", AdtIcons.Archive),
+    ARCHIVES("Arşivler", "Biçim, düzey, kodlama, şifreler", AdtIcons.Archive),
     ABOUT("Hakkında", "Sürüm, biçimler, lisanslar", AdtIcons.Info),
 }
 
@@ -170,7 +170,7 @@ private fun StMain(open: (StPage) -> Unit) {
     GroupCard { listOf(StPage.LOOK, StPage.FILES, StPage.TRASH).forEach { p -> CardRow(p.title, { open(p) }, icon = p.icon, subtitle = p.hint) } }
     GroupLabel("Arşivleyici")
     GroupCard { StPage.ARCHIVES.let { p -> CardRow(p.title, { open(p) }, icon = p.icon, subtitle = p.hint) } }
-    GroupLabel("ADT Files")
+    GroupLabel("Bilgi")
     GroupCard { StPage.ABOUT.let { p -> CardRow(p.title, { open(p) }, icon = p.icon, subtitle = p.hint) } }
     Txt(
         "Sürüm ${BuildConfig.VERSION_NAME}. İnternete bağlanmaz, dosyaların telefonda kalır.",
@@ -301,6 +301,7 @@ private fun StArchives() {
         CardChoice("Varsayılan düzey", stLevels, level, { Prefs.setDefaultLevel(it) })
         CardChoice("İş parçacığı", listOf(0 to "Otomatik", 1 to "1", 2 to "2", 4 to "4", 8 to "8"), threads, { Prefs.setThreads(it) })
     }
+    PasswordsCard()
     GroupLabel("Önbellek")
     GroupCard {
         CardRow(

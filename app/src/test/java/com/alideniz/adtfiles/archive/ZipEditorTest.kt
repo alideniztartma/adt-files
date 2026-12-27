@@ -19,8 +19,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-/** Başka programların yazdığı tuhaf zip'lerde ad değiştirme: içerik bayt bayt aynı kalmalı. */
-class ZipRenamerTest {
+/** Başka programların yazdığı tuhaf zip'lerde düzenleme: içerik bayt bayt aynı kalmalı. */
+class ZipEditorTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private fun rename(f: File, from: String, to: String) = runBlocking { ArchiveEngine.renameEntry(f.path, from, to, null, FakeCtx()) }
@@ -71,6 +71,47 @@ class ZipRenamerTest {
         rename(f, "gizli.txt", "çok gizli.txt")
         net.lingala.zip4j.ZipFile(f, "parola".toCharArray()).use { z -> z.extractAll(File(tmp.root, "o").path) }
         assertEquals("sır", File(tmp.root, "o/çok gizli.txt").readText())
+    }
+
+    @Test fun sifreliZipeEklenenDeAyniGucteSifrelenir() {
+        val src = File(tmp.root, "gizli.txt").also { it.writeText("sır") }
+        val bos = File(tmp.root, ".nomedia").also { it.createNewFile() }
+        val a = runBlocking { ArchiveEngine.create(listOf(src.path, bos.path), File(tmp.root, "s.zip").path, CompressOptions(ArchiveType.ZIP, password = "şifre"), FakeCtx()) }
+        val yeni = File(tmp.root, "yeni.txt").also { it.writeText("bu da sır") }
+        runBlocking { ArchiveEngine.addFiles(a, listOf(yeni.path), "", "şifre", FakeCtx()) }
+        val e = runBlocking { ArchiveEngine.open(a) }.entries.first { it.path == "yeni.txt" }
+        assertTrue("zayıf ZipCrypto değil AES olmalı: ${e.method}", e.encrypted && e.method!!.contains("AES"))
+        val n = runBlocking { ArchiveEngine.extract(a, ExtractOptions(File(tmp.root, "o").path, password = "şifre"), FakeCtx()) }
+        assertEquals("boş dosya da çıkmalı", 3, n)
+        assertEquals("bu da sır", File(tmp.root, "o/yeni.txt").readText())
+        assertThrows(Exception::class.java) { runBlocking { ArchiveEngine.addFiles(a, listOf(src.path), "k", "yanlış", FakeCtx()) } }
+    }
+
+    /** Başka programların (zip4j kullanan telefon uygulamaları) şifreli yazdığı boş dosya. */
+    @Test fun baskaPrograminSifreliBosDosyasiAcilir() {
+        val f = File(tmp.root, "z.zip")
+        val bos = File(tmp.root, "bos.txt").also { it.createNewFile() }
+        val dolu = File(tmp.root, "dolu.txt").also { it.writeText("var") }
+        net.lingala.zip4j.ZipFile(f, "p".toCharArray()).use { z ->
+            val p = ZipParameters().apply { isEncryptFiles = true; encryptionMethod = EncryptionMethod.AES; aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256 }
+            z.addFile(bos, p); z.addFile(dolu, p)
+        }
+        assertEquals(2, runBlocking { ArchiveEngine.extract(f.path, ExtractOptions(File(tmp.root, "o").path, password = "p"), FakeCtx()) })
+        assertEquals(0L, File(tmp.root, "o/bos.txt").length())
+        assertTrue(runBlocking { ArchiveEngine.test(f.path, "p", FakeCtx()) }.ok)
+    }
+
+    @Test fun silVeEkle() {
+        val f = javaZip("se.zip", linkedMapOf("a" to "1".toByteArray(), "k/b" to ByteArray(70_000) { it.toByte() }, "k/c" to "3".toByteArray(), "d" to "4".toByteArray()))
+        runBlocking { ArchiveEngine.deleteEntries(f.path, listOf("k", "a"), null, FakeCtx()) }
+        assertEquals(mapOf("d" to "4"), read(f))
+        val yeni = File(tmp.root, "ek.txt").also { it.writeText("ek") }
+        runBlocking { ArchiveEngine.addFiles(f.path, listOf(yeni.path), "alt", null, FakeCtx()); ArchiveEngine.createFolder(f.path, "boş", null, FakeCtx()) }
+        assertEquals(setOf("d", "alt/ek.txt", "boş/"), read(f).keys)
+        runBlocking { ArchiveEngine.deleteEntries(f.path, listOf("d", "alt", "boş"), null, FakeCtx()) }
+        ZipFile(f).use { assertEquals(0, it.size()) }
+        runBlocking { ArchiveEngine.addFiles(f.path, listOf(yeni.path), "", null, FakeCtx()) }
+        assertEquals("boşalan zip'e yeniden eklenebilmeli", mapOf("ek.txt" to "ek"), read(f))
     }
 
     @Test fun varOlanAdinUzerineYazmaz() {

@@ -84,10 +84,11 @@ object TaskManager {
             }
         }
 
-        override suspend fun askConflict(name: String, isDir: Boolean): ConflictDecision {
+
+        override suspend fun askConflict(name: String, isDir: Boolean, detail: ConflictDetail?): ConflictDecision {
             stickyConflict?.let { return it }
             if (isCancelled) throw CancellationException("İptal edildi")
-            val a = ask(TaskQuestion.Conflict(name, isDir))
+            val a = ask(TaskQuestion.Conflict(name, isDir, detail))
             val decision = (a as? TaskAnswer.Conflict)?.decision ?: ConflictDecision(ConflictAction.CANCEL)
             if (decision.applyToAll && decision.action != ConflictAction.CANCEL) stickyConflict = decision
             return decision

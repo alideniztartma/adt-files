@@ -141,7 +141,7 @@ internal object ZipBackend {
             val jobs = ArrayList<Triple<ArchiveEntry, FileHeader, File>>()
             for ((e, h) in raw) {
                 if (e.isDir || done.contains(e.path)) continue
-                val t = resolver.target(e.path, false) ?: continue
+                val t = resolver.target(e.path, false, e.size, e.modified) ?: continue
                 jobs.add(Triple(e, h, t))
             }
             if (jobs.any { it.first.encrypted } && password == null) throw PasswordRequiredException()
@@ -227,32 +227,76 @@ internal object ZipBackend {
         }
     }
 
+    /** Şifreyi en küçük şifreli girdiyle dener. */
+    private fun checkPassword(path: String, password: String) {
+        val zf = zipFile(path, password, null)
+        try {
+            val (e, h) = rawEntries(zf).filter { it.first.encrypted && it.first.size > 0 }.minByOrNull { it.first.size } ?: return
+            reading(e, password, false) { zf.getInputStream(h).use { s -> val b = ByteArray(BUF_SIZE); while (s.read(b) >= 0) Unit } }
+        } finally {
+            closeQuietly(zf)
+        }
+    }
+
     /**
-     * Zip içinde yeniden adlandırma. [plan] ham girdilerden (sıra numarası → yeni yol) eşlemesini verir. Kopya
-     * üzerinde çalışır; sonuç beklenen adları, boyutları ve sağlamaları taşımıyorsa asıl arşive dokunulmaz.
+     * Zip düzenleme: ekleme, silme, ad değiştirme, klasör. [makePlan] ham girdilerden yeni öğe listesini verir.
+     * Kopya üzerinde çalışır; sonuç beklenen adları, boyutları ve sağlamaları taşımıyorsa asıl arşive dokunulmaz.
      */
-    fun rename(path: String, plan: (List<ArchiveEntry>) -> Map<Int, String>, ctx: TaskContext) {
+    suspend fun edit(path: String, password: String?, ctx: TaskContext, makePlan: suspend (List<ArchiveEntry>) -> List<SevenZipBackend.Upd>?) {
         val original = File(path)
         val dir = original.absoluteFile.parentFile ?: throw IOException("Geçersiz arşiv yolu")
         fun raw(p: String) = SevenZipBackend.openRaw(p, null).use { SevenZipBackend.rawEntries(it, "") }
         val before = raw(path)
-        val names = plan(before)
-        if (names.isEmpty()) return
-        Space.require(dir, original.length())
+        val plan = makePlan(before) ?: return
+        val names = HashMap<Int, String>()
+        val keep = HashSet<Int>()
+        val items = ArrayList<SourceItem>()
+        for (u in plan) when (u) {
+            is SevenZipBackend.Upd.Keep -> keep.add(u.old)
+            is SevenZipBackend.Upd.Rename -> { keep.add(u.old); names[u.old] = u.newPath }
+            is SevenZipBackend.Upd.NewDir -> items.add(SourceItem(original, u.path, true, 0, u.time))
+            is SevenZipBackend.Upd.NewFile -> items.add(SourceItem(u.file, u.path, false, u.file.length(), u.file.lastModified()))
+        }
+        val drop = before.map { it.index }.filterNotTo(HashSet()) { it in keep }
+        if (names.isEmpty() && drop.isEmpty() && items.isEmpty()) return
+        val adding = items.any { !it.isDir }
+        val secret = adding && before.any { it.encrypted }
+        if (secret) {
+            // Şifreli arşive şifresiz (ya da başka şifreyle) dosya eklenmesin.
+            if (password == null) throw PasswordRequiredException()
+            checkPassword(path, password)
+        }
+        Space.require(dir, original.length() + 2 * items.sumOf { it.size })
         val tmp = TempFiles.create(dir)
+        val extra = if (items.isEmpty()) null else TempFiles.create(dir)
         try {
-            ZipRenamer.rename(original, tmp, names, before.size, ctx)
+            if (extra != null) {
+                val aes = before.none { it.encrypted } || before.any { it.method?.contains("AES", true) == true }
+                val opts = CompressOptions(
+                    ArchiveType.ZIP, password = if (secret) password else null,
+                    zipEncryption = if (aes) ZipEncryption.AES256 else ZipEncryption.ZIPCRYPTO,
+                )
+                create(items, extra.path, opts, ctx)
+                val t = test(extra.path, opts.password, null, ctx)
+                if (!t.ok) throw IOException("Eklenen dosya doğrulanamadı; arşiv olduğu gibi duruyor")
+            }
+            ZipEditor.edit(original, tmp, names, drop, extra, before.size, ctx)
             ctx.ensureActive()
-            val after = raw(tmp.path)
-            val same = after.size == before.size && before.indices.all { i ->
-                val o = before[i]
+            val after = if (keep.isEmpty() && items.isEmpty()) emptyList() else raw(tmp.path)
+            val want = before.filter { it.index in keep }
+            val same = after.size == want.size + items.size && want.indices.all { i ->
+                val o = want[i]
                 val n = after[i]
                 n.path == (names[o.index] ?: o.path) && n.size == o.size && n.crc == o.crc && n.isDir == o.isDir && n.encrypted == o.encrypted
+            } && items.indices.all { i ->
+                val n = after[want.size + i]
+                n.path == normEntryPath(items[i].entryPath) && n.isDir == items[i].isDir && n.size == items[i].size
             }
             if (!same) throw IOException("Yeni arşiv doğrulanamadı; eskisi olduğu gibi duruyor")
             CopyEngine.moveOver(tmp, original)
         } finally {
             TempFiles.release(tmp)
+            TempFiles.release(extra)
         }
     }
 
@@ -302,7 +346,8 @@ internal object ZipBackend {
                     p.setCompressionMethod(CompressionMethod.DEFLATE)
                     p.setCompressionLevel(level(opts.level))
                 }
-                if (password != null) {
+                // Boş dosyada şifrelenecek bir şey yok; şifreli yazılınca 7-Zip onu "bozuk" sayıyordu.
+                if (password != null && s.size > 0) {
                     p.setEncryptFiles(true)
                     if (opts.zipEncryption == ZipEncryption.AES256) {
                         p.setEncryptionMethod(EncryptionMethod.AES)

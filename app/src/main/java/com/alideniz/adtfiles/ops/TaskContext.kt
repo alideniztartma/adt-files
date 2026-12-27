@@ -17,8 +17,11 @@ interface TaskContext {
         if (isCancelled) throw kotlinx.coroutines.CancellationException("İptal edildi")
     }
 
-    /** Aynı adlı öğe var: kullanıcıya sorar (ya da önceki "hepsine uygula" kararını döner). */
-    suspend fun askConflict(name: String, isDir: Boolean): ConflictDecision
+    /**
+     * Aynı adlı öğe var: kullanıcıya sorar (ya da önceki "hepsine uygula" kararını döner). [detail] iki dosyanın
+     * boyutu ve tarihidir: kullanıcı hangisinin yeni olduğunu görerek seçer.
+     */
+    suspend fun askConflict(name: String, isDir: Boolean, detail: ConflictDetail? = null): ConflictDecision
 
     /**
      * Arşiv şifre istiyor. [wrongBefore] true ise önceki şifre yanlıştı.
@@ -36,7 +39,22 @@ interface TaskContext {
     fun note(message: String)
 }
 
-enum class ConflictAction { OVERWRITE, SKIP, RENAME, CANCEL }
+enum class ConflictAction {
+    OVERWRITE, SKIP, RENAME, CANCEL,
+    /** Gelen daha yeniyse üzerine yaz, değilse atla. [settle] ile çözülür. */
+    NEWER;
+
+    /** [NEWER]'ı bu çift için kesin karara çevirir. Tarihi bilinmeyen dosyada güvenli taraf atlamaktır. */
+    fun settle(d: ConflictDetail?): ConflictAction = when {
+        this != NEWER -> this
+        // FAT/exFAT tarihi 2 saniye hassasiyetle tutar
+        d != null && d.oldModified > 0 && d.newModified > d.oldModified + 2000 -> OVERWRITE
+        else -> SKIP
+    }
+}
+
+/** Çakışan iki dosya: diskteki (old) ve gelen (new). Bilinmeyen -1. */
+data class ConflictDetail(val oldSize: Long, val oldModified: Long, val newSize: Long, val newModified: Long)
 
 data class ConflictDecision(val action: ConflictAction, val applyToAll: Boolean = false)
 
@@ -71,7 +89,7 @@ data class TaskState(
 }
 
 sealed interface TaskQuestion {
-    data class Conflict(val name: String, val isDir: Boolean) : TaskQuestion
+    data class Conflict(val name: String, val isDir: Boolean, val detail: ConflictDetail? = null) : TaskQuestion
     data class Password(val archiveName: String, val wrongBefore: Boolean) : TaskQuestion
     data class Confirm(val title: String, val message: String, val confirm: String) : TaskQuestion
 }

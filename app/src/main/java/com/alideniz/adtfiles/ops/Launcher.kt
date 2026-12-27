@@ -20,6 +20,9 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.alideniz.adtfiles.core.SafePath
 import com.alideniz.adtfiles.core.Space
 import com.alideniz.adtfiles.core.TempFiles
@@ -340,6 +343,25 @@ object Launcher {
             null
         }
     }
+
+    const val EXTRA_DIR = "com.alideniz.adtfiles.KLASOR"
+
+    /** Ana ekrana klasör kısayolu; ana ekran uygulaması desteklemiyorsa false. */
+    fun pinFolder(context: Context, path: String): Boolean = runCatching {
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) return false
+        val name = File(path).name.ifEmpty { path }
+        val intent = Intent(context, com.alideniz.adtfiles.MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)
+            .putExtra(EXTRA_DIR, path)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val s = ShortcutInfoCompat.Builder(context, "klasor:$path")
+            .setShortLabel(name)
+            .setLongLabel(name)
+            .setIcon(IconCompat.createWithResource(context, com.alideniz.adtfiles.R.mipmap.ic_launcher))
+            .setIntent(intent)
+            .build()
+        ShortcutManagerCompat.requestPinShortcut(context, s, null)
+    }.getOrDefault(false)
 
     fun copyPathToClipboard(context: Context, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return

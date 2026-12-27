@@ -28,7 +28,7 @@ class DeviceSpeedTest {
     private val ctx = object : TaskContext {
         override fun progress(done: Long, total: Long, current: String) {}
         override val isCancelled = false
-        override suspend fun askConflict(name: String, isDir: Boolean) = ConflictDecision(ConflictAction.OVERWRITE, true)
+        override suspend fun askConflict(name: String, isDir: Boolean, detail: com.alideniz.adtfiles.ops.ConflictDetail?) = ConflictDecision(ConflictAction.OVERWRITE, true)
         override suspend fun askPassword(archiveName: String, wrongBefore: Boolean): String? = null
         override fun note(message: String) {}
     }

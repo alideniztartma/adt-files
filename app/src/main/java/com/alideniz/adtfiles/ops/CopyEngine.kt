@@ -145,9 +145,12 @@ internal class CopyEngine(
             OverwriteMode.SKIP -> ConflictAction.SKIP
             OverwriteMode.RENAME -> ConflictAction.RENAME
             OverwriteMode.ASK -> {
-                val d = sticky ?: ctx.askConflict(target.name, target.isDirectory)
+                val detail = if (srcIsDir || target.isDirectory) null
+                else ConflictDetail(target.length(), target.lastModified(), src.length(), src.lastModified())
+                val d = sticky ?: ctx.askConflict(target.name, target.isDirectory, detail)
                 if (d.applyToAll && d.action != ConflictAction.CANCEL) sticky = d
-                d.action
+                // Klasör üstüne klasör: birleştir, karar içindeki dosyalara tek tek uygulanır.
+                if (d.action == ConflictAction.NEWER && srcIsDir && Trees.isRealDir(target)) ConflictAction.OVERWRITE else d.action.settle(detail)
             }
         }
         return when (action) {
@@ -163,7 +166,7 @@ internal class CopyEngine(
                 val parent = target.absoluteFile.parentFile ?: throw IOException("Geçersiz hedef: ${target.path}")
                 File(parent, Names.unique(target.name, srcIsDir) { Trees.present(File(parent, it)) })
             }
-            ConflictAction.CANCEL -> cancelled()
+            ConflictAction.CANCEL, ConflictAction.NEWER -> cancelled()
         }
     }
 

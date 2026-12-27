@@ -200,20 +200,57 @@ object ArchiveEngine {
     private fun needsZip4jPassword(path: String, password: String?): Boolean =
         ext(path) in zipFamily && password != null && password.any { it.code >= 0x80 }
 
-    /** Şifre döngüsü: PasswordRequired / WrongPassword → ctx.askPassword (null → iptal). */
+    /** Sormadan önce denenecek şifreler (bu oturumda aynı arşiv için girilen, sonra kayıtlı şifreler). */
+    @Volatile
+    var knownPasswords: (archivePath: String) -> List<String> = { emptyList() }
+
+    /** Bir arşivi açan şifre: oturum boyunca aynı arşiv için yeniden sorulmasın diye bildirilir. */
+    @Volatile
+    var onPasswordWorked: (archivePath: String, password: String) -> Unit = { _, _ -> }
+
+    /** Şifre döngüsü: PasswordRequired / WrongPassword → bilinen şifreler → ctx.askPassword (null → iptal). */
     private suspend fun <T> passwordLoop(path: String, initial: String?, ctx: TaskContext, block: suspend (String?) -> T): T {
         var pw = initial?.takeIf { it.isNotEmpty() }
-        val name = File(Volumes.firstVolume(path)).name
+        val first = Volumes.firstVolume(path)
+        val name = File(first).name
+        var asked = false
+        val tried = HashSet<String>()
+        val known = ArrayDeque<String>()
+        var loaded = false
         while (true) {
             ctx.ensureActive()
-            try {
-                return block(pw)
+            val failed = try {
+                return block(pw).also { pw?.let { p -> onPasswordWorked(first, p) } }
             } catch (e: PasswordRequiredException) {
-                val wrong = pw != null
-                pw = ctx.askPassword(name, wrong)?.takeIf { it.isNotEmpty() } ?: throw cancelled()
+                pw != null
             } catch (e: WrongPasswordException) {
-                pw = ctx.askPassword(name, true)?.takeIf { it.isNotEmpty() } ?: throw cancelled()
+                true
             }
+            pw?.let { tried.add(it) }
+            if (!loaded) { loaded = true; known.addAll(knownPasswords(first).filter { it.isNotEmpty() }) }
+            // Kullanıcı kendisi yazmaya başladıysa araya kayıtlı şifre sokma
+            val next = if (asked) null else generateSequence { known.removeFirstOrNull() }.firstOrNull { it !in tried }
+            if (next != null) { pw = next; continue }
+            // Yanlış olan yalnızca kayıtlı şifrelerse kullanıcıya "yanlış yazdın" deme
+            pw = ctx.askPassword(name, failed && (asked || initial != null))?.takeIf { it.isNotEmpty() } ?: throw cancelled()
+            asked = true
+        }
+    }
+
+    /** Şifresi bilinmeyen arşivi açar: önce şifresiz, sonra bilinen şifrelerle. Hiçbiri olmazsa istisnayı iletir. */
+    suspend fun openWithKnown(path: String, password: String?, charset: String?): Pair<ArchiveInfo, String?> {
+        try {
+            return (open(path, password, charset) to password).also { password?.let { p -> onPasswordWorked(Volumes.firstVolume(path), p) } }
+        } catch (e: PasswordRequiredException) {
+            if (password != null) throw e
+            for (p in knownPasswords(Volumes.firstVolume(path)).filter { it.isNotEmpty() }) {
+                try {
+                    return (open(path, p, charset) to p).also { onPasswordWorked(Volumes.firstVolume(path), p) }
+                } catch (_: PasswordRequiredException) {
+                } catch (_: WrongPasswordException) {
+                }
+            }
+            throw e
         }
     }
 
@@ -234,6 +271,8 @@ object ArchiveEngine {
                     throw e
                 }
             }
+            // Yarım kalan denemede çıkanlar (ör. karışık arşivde şifresizler) da sayılır.
+            count = maxOf(count, done.size)
             resolver.finish()
         } catch (e: Throwable) {
             try { resolver.finish(failed = true) } catch (x: IOException) { e.addSuppressed(x) }
@@ -260,11 +299,18 @@ object ArchiveEngine {
             val key = md5Hex("${a.absolutePath}|${a.length()}|${a.lastModified()}|${normEntryPath(entryPath)}")
             val dir = File(File(context.cacheDir, "archive_view"), key)
             val out = File(dir, SafePath.sanitizeName(nameOf(normEntryPath(entryPath)).ifEmpty { "dosya" }))
-            if (out.isFile) return@withContext out
+            // Önbellekteki dosya düzenlenmiş ama arşive kaydedilmemiş olabilir: arşivdekiymiş gibi gösterme.
+            val stamp = File(dir, ".damga")
+            fun mark() = "${out.length()}|${out.lastModified()}"
+            if (out.isFile) {
+                if (runCatching { stamp.readText() }.getOrNull() == mark()) return@withContext out
+                out.delete()
+            }
             if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Önbellek klasörü oluşturulamadı")
             val ctx = SilentContext(coroutineContext[Job])
             val n = extractCore(archivePath, charset, password?.takeIf { it.isNotEmpty() }, SingleResolver(entryPath, out), ctx, HashSet())
             if (n == 0 || !out.isFile) throw FileNotFoundException("Girdi bulunamadı: $entryPath")
+            runCatching { stamp.writeText(mark()) }
             out
         }
 
@@ -448,6 +494,9 @@ object ArchiveEngine {
     private suspend fun <T> editing(path: String, block: suspend () -> T): T =
         editLocks.getOrPut(File(path).absolutePath) { Mutex() }.withLock { block() }
 
+    private suspend fun updateAny(path: String, pw: String?, ctx: TaskContext, plan: suspend (List<ArchiveEntry>) -> List<SevenZipBackend.Upd>?) =
+        if (path.endsWith(".zip", true)) ZipBackend.edit(path, pw, ctx, plan) else SevenZipBackend.update(path, pw, ctx, plan)
+
     private fun editRoute(path: String): EditRoute {
         checkExists(path)
         if (!isEditable(path)) throw UnsupportedArchiveException("Bu arşiv düzenlenemez")
@@ -487,7 +536,7 @@ object ArchiveEngine {
                     overwritten.add(p)
                     adds.add(s to p)
                 }
-                ConflictAction.SKIP -> {}
+                ConflictAction.SKIP, ConflictAction.NEWER -> {}
                 ConflictAction.RENAME -> {
                     val np = uniqueEntryPath(p) { it in taken || it in existingDirs }
                     taken.add(np)
@@ -513,10 +562,10 @@ object ArchiveEngine {
                 if (list.links > 0) ctx.note("${list.links} bağlantı (link) arşive girmedi")
                 when (route) {
                     is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                        updateAny(archivePath, pw, ctx) { raw ->
                             val files = raw.filter { !it.isDir }.map { it.path }.toHashSet()
                             val (adds, overwritten) = planAdditions(items, files, dirSet(raw), ctx)
-                            if (adds.isEmpty()) return@update null
+                            if (adds.isEmpty()) return@updateAny null
                             val plan = ArrayList<SevenZipBackend.Upd>()
                             for (e in raw) if (e.isDir || e.path !in overwritten) plan.add(SevenZipBackend.Upd.Keep(e.index))
                             for ((s, p) in adds) {
@@ -542,6 +591,33 @@ object ArchiveEngine {
             }
         }
 
+    /**
+     * Arşivdeki [entryPath] dosyasının içeriğini [source] ile değiştirir (arşivin içinden açılıp düzenlenen
+     * dosyayı geri kaydetmek için). Yeri, adı ve ötekiler aynı kalır.
+     */
+    suspend fun replaceEntry(archivePath: String, entryPath: String, source: File, password: String?, ctx: TaskContext): Unit =
+        withContext(Dispatchers.IO) {
+            editing(archivePath) {
+                val target = normEntryPath(entryPath)
+                if (!source.isFile) throw FileNotFoundException("Düzenlenen dosya bulunamadı")
+                when (val route = editRoute(archivePath)) {
+                    is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
+                        updateAny(archivePath, pw, ctx) { raw ->
+                            if (raw.none { !it.isDir && it.path == target }) throw FileNotFoundException("“${nameOf(target)}” artık arşivde yok")
+                            raw.filter { it.isDir || it.path != target }.map<ArchiveEntry, SevenZipBackend.Upd> { SevenZipBackend.Upd.Keep(it.index) } +
+                                SevenZipBackend.Upd.NewFile(target, source)
+                        }
+                    }
+                    is EditRoute.Tar -> {
+                        val raw = TarBackend.listRaw(archivePath, route.kind, ctx)
+                        if (raw.none { !it.isDir && it.path == target }) throw FileNotFoundException("“${nameOf(target)}” artık arşivde yok")
+                        val item = SourceItem(source, target, false, source.length(), source.lastModified())
+                        TarBackend.rewrite(archivePath, route.kind, TarBackend.EditPlan(delete = { it == target }, additions = listOf(item to target)), ctx)
+                    }
+                }
+            }
+        }
+
     suspend fun deleteEntries(archivePath: String, entryPaths: List<String>, password: String?, ctx: TaskContext): Unit =
         withContext(Dispatchers.IO) {
             editing(archivePath) {
@@ -551,7 +627,7 @@ object ArchiveEngine {
                 val sel = EntrySelection(paths)
                 when (val route = editRoute(archivePath)) {
                     is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                        updateAny(archivePath, pw, ctx) { raw ->
                             val keep = raw.filter { it.path !in sel }
                             if (keep.size == raw.size) null else keep.map { SevenZipBackend.Upd.Keep(it.index) }
                         }
@@ -583,16 +659,10 @@ object ArchiveEngine {
                     if (paths.any { it == newPath || it.startsWith("$newPath/") }) throw IOException("Bu adda bir öğe zaten var")
                 }
                 when (val route = editRoute(archivePath)) {
-                    is EditRoute.Seven -> if (File(archivePath).name.endsWith(".zip", true)) {
-                        // Ad değiştirmek şifre istemez; 7-Zip ise akışla yazılmış zip'lerde bunu hiç yapamaz.
-                        ZipBackend.rename(archivePath, { raw ->
+                    is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
+                        updateAny(archivePath, pw, ctx) { raw ->
                             checkClash(synthesizeDirs(raw).map { it.path })
-                            raw.mapNotNull { e -> mapPath(e.path)?.let { e.index to it } }.toMap()
-                        }, ctx)
-                    } else passwordLoop(archivePath, password, ctx) { pw ->
-                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
-                            checkClash(synthesizeDirs(raw).map { it.path })
-                            if (raw.none { mapPath(it.path) != null }) return@update null
+                            if (raw.none { mapPath(it.path) != null }) return@updateAny null
                             raw.map { e ->
                                 val np = mapPath(e.path)
                                 if (np != null) SevenZipBackend.Upd.Rename(e.index, np) else SevenZipBackend.Upd.Keep(e.index)
@@ -615,7 +685,7 @@ object ArchiveEngine {
                 if (p.isEmpty() || p.split('/').any { it == ".." || it == "." }) throw IOException("Geçersiz klasör adı")
                 when (val route = editRoute(archivePath)) {
                     is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                        updateAny(archivePath, pw, ctx) { raw ->
                             val all = synthesizeDirs(raw).map { it.path }.toHashSet()
                             if (p in all) null
                             else raw.map<ArchiveEntry, SevenZipBackend.Upd> { SevenZipBackend.Upd.Keep(it.index) } +

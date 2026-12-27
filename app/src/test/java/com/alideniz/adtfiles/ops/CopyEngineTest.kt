@@ -277,7 +277,7 @@ class CopyEngineTest {
         dst.put("k/a", "eski")
         runBlocking {
             val ctx = object : TaskContext by FakeCtx() {
-                override suspend fun askConflict(name: String, isDir: Boolean) =
+                override suspend fun askConflict(name: String, isDir: Boolean, detail: com.alideniz.adtfiles.ops.ConflictDetail?) =
                     ConflictDecision(if (isDir) ConflictAction.OVERWRITE else ConflictAction.SKIP)
             }
             CopyEngine(ctx, true, OverwriteMode.ASK, CrossVolume()).run(listOf(File(src, "k").path), dst.path)

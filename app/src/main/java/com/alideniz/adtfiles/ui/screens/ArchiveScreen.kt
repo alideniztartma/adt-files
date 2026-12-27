@@ -52,12 +52,13 @@ import com.alideniz.adtfiles.ui.components.FileKindTile
 import com.alideniz.adtfiles.ui.components.FileListRowFrame
 import com.alideniz.adtfiles.ui.components.IconBtn
 import com.alideniz.adtfiles.ui.components.Line
-import com.alideniz.adtfiles.ui.components.LoadingBlock
+import com.alideniz.adtfiles.ui.components.SkeletonRows
 import com.alideniz.adtfiles.ui.components.MenuRow
 import com.alideniz.adtfiles.ui.components.MessageBlock
 import com.alideniz.adtfiles.ui.components.PathCrumbs
 import com.alideniz.adtfiles.ui.components.ProgressBar
 import com.alideniz.adtfiles.ui.components.Txt
+import com.alideniz.adtfiles.data.PasswordBook
 import com.alideniz.adtfiles.ui.icons.AdtIcon
 import com.alideniz.adtfiles.ui.icons.AdtIcons
 import com.alideniz.adtfiles.ui.theme.AdtTheme
@@ -113,7 +114,7 @@ fun ArchiveScreen(state: AppState, path: String, innerDir: String) {
     val charset = charsetPref.takeIf { it.isNotBlank() && it != "auto" }
     val fileName = remember(path) { File(path).name }
 
-    var password by remember(path) { mutableStateOf<String?>(null) }
+    var password by remember(path) { mutableStateOf(PasswordBook.known(path)) }
     var attempt by remember(path) { mutableIntStateOf(0) }
     var info by remember(path) { mutableStateOf<ArchiveInfo?>(null) }
     var tree by remember(path) { mutableStateOf<Map<String, List<ArchiveEntry>>>(emptyMap()) }
@@ -144,7 +145,8 @@ fun ArchiveScreen(state: AppState, path: String, innerDir: String) {
     LaunchedEffect(path, password, attempt, tick, charset) {
         loading = true
         try {
-            val opened = ArchiveEngine.open(path, password, charset)
+            val (opened, used) = ArchiveEngine.openWithKnown(path, password, charset)
+            if (used != password) password = used
             // On binlerce girdili arşivde ağacı kurmak ana iş parçacığını dondururdu.
             tree = withContext(Dispatchers.Default) { buildArchiveTree(opened.entries) }
             info = opened
@@ -167,12 +169,33 @@ fun ArchiveScreen(state: AppState, path: String, innerDir: String) {
     val children = remember(tree, innerDir) { archSorted(tree[innerDir].orEmpty()) }
     val editable = info?.editable == true
 
+    /** Şifre sormadan önce bu oturumda ya da ayarlarda kayıtlı olanları dener. */
+    suspend fun extractKnown(e: ArchiveEntry): File {
+        var first: Exception? = null
+        for (p in (listOf(password) + PasswordBook.candidates(path)).distinct()) {
+            try {
+                return ArchiveEngine.extractEntryToCache(ctx, path, e.path, p, charset).also {
+                    if (p != null && e.encrypted) { password = p; PasswordBook.remember(path, p) }
+                }
+            } catch (x: PasswordRequiredException) {
+                if (first == null) first = x
+            } catch (x: WrongPasswordException) {
+                if (first == null || first is PasswordRequiredException && password != null) first = x
+            }
+        }
+        throw first ?: PasswordRequiredException()
+    }
+
+    // Arşivden açıp düzenlediği dosyayla geri döndü (kendi düzenleyicimiz ya da başka uygulama)
+    LaunchedEffect(path, tick) { state.checkArchiveEdit(path) }
+
     fun openEntry(e: ArchiveEntry) {
         if (e.isDir) { state.setArchiveDir(archNorm(e.path)); return }
         scope.launch {
             busy = archEntryName(e)
             try {
-                val f = ArchiveEngine.extractEntryToCache(ctx, path, e.path, password, charset)
+                val f = extractKnown(e)
+                state.archiveEdit = if (info?.editable == true) AppState.ArchiveEdit(path, archNorm(e.path), f, password) else null
                 state.openExtracted(f.absolutePath)
             } catch (x: CancellationException) {
                 throw x
@@ -305,7 +328,7 @@ fun ArchiveScreen(state: AppState, path: String, innerDir: String) {
                         "Arşiv açılamadı", error ?: "", icon = AdtIcons.Warning,
                         action = "Tekrar dene", onAction = { attempt++ },
                     )
-                    i == null -> LoadingBlock()
+                    i == null -> SkeletonRows()
                     children.isEmpty() -> MessageBlock("Boş", "Bu klasörde girdi yok.", icon = AdtIcons.FolderOpen)
                     else -> {
                         val listState = rememberLazyListState()

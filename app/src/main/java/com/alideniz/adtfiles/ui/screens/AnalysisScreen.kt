@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -31,8 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.alideniz.adtfiles.core.BigFile
 import com.alideniz.adtfiles.core.DirNode
@@ -53,10 +53,13 @@ import com.alideniz.adtfiles.ui.components.Line
 import com.alideniz.adtfiles.ui.components.LoadingBlock
 import com.alideniz.adtfiles.ui.components.MessageBlock
 import com.alideniz.adtfiles.ui.components.ScreenHeader
-import com.alideniz.adtfiles.ui.components.TextBtn
 import com.alideniz.adtfiles.ui.components.Txt
 import com.alideniz.adtfiles.ui.components.fileKindIcon
-import com.alideniz.adtfiles.ui.components.press
+import com.alideniz.adtfiles.ui.components.pressRow
+import com.alideniz.adtfiles.ui.components.AccentIcon
+import com.alideniz.adtfiles.ui.components.CardRow
+import com.alideniz.adtfiles.ui.components.GroupCard
+import com.alideniz.adtfiles.ui.components.GroupLabel
 import com.alideniz.adtfiles.ui.icons.AdtIcon
 import com.alideniz.adtfiles.ui.icons.AdtIcons
 import com.alideniz.adtfiles.ui.theme.AdtTheme
@@ -70,6 +73,7 @@ private sealed interface AnView {
     data object Overview : AnView
     data class Files(val kind: FileKind?) : AnView
     data class Folder(val node: DirNode) : AnView
+    data object Twins : AnView
 }
 
 internal fun kindLabel(k: FileKind): String = when (k) {
@@ -163,12 +167,14 @@ internal fun AnalysisContent(
                     AnView.Overview -> "Depolama"
                     is AnView.Files -> view.kind?.let { kindLabel(it) } ?: "Büyük dosyalar"
                     is AnView.Folder -> view.node.name.ifEmpty { rootName }
+                    AnView.Twins -> "Aynı dosyalar"
                 },
                 { back() },
                 side = when (view) {
                     AnView.Overview -> rootName
                     is AnView.Files -> null
                     is AnView.Folder -> FileRepo.formatSize(view.node.bytes)
+                    AnView.Twins -> null
                 },
             ) {
                 if (view is AnView.Folder) IconBtn(AdtIcons.FolderOpen, "Klasörü aç", { state.goToDir(view.node.path) })
@@ -176,7 +182,9 @@ internal fun AnalysisContent(
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (report == null) {
+            if (view == AnView.Twins) {
+                TwinsContent(state, root, selection, gone, if (selecting) 16.dp else navBottom + 32.dp) { selection = it }
+            } else if (report == null) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     LoadingBlock()
                     Txt("Taranıyor…", AdtTheme.type.title)
@@ -196,6 +204,15 @@ internal fun AnalysisContent(
                     when (view) {
                         AnView.Overview -> {
                             item(key = "ozet") { Summary(report, volume, onTrash = { state.openTool(Screen.Trash) }) }
+                            if (report.root.files > 1) item(key = "ayni") {
+                                Spacer(Modifier.height(16.dp))
+                                GroupCard {
+                                    CardRow(
+                                        "Aynı dosyaları bul", { open(AnView.Twins) }, icon = AdtIcons.Copy,
+                                        subtitle = "İçeriği birebir aynı olan kopyaları gösterir, istediğini silersin",
+                                    )
+                                }
+                            }
                             if (report.root.files == 0) {
                                 item(key = "bos") { MessageBlock("Burası boş", "Sayılacak dosya yok.", icon = AdtIcons.FolderOpen) }
                             } else {
@@ -246,13 +263,7 @@ internal fun AnalysisContent(
 
 private fun LazyListScope.section(title: String, onAll: (() -> Unit)? = null) {
     item(key = "b:$title") {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 24.dp).heightIn(min = 40.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Txt(title, AdtTheme.type.title, maxLines = 1, modifier = Modifier.weight(1f).semantics { heading() })
-            if (onAll != null) TextBtn("Tümü", onAll, color = AdtTheme.colors.accentText)
-        }
+        GroupLabel(title, action = if (onAll != null) "Tümü" else null, onAction = onAll)
     }
 }
 
@@ -309,7 +320,7 @@ private fun Summary(report: StorageReport<FileKind>, volume: StorageVolumeInfo?,
         if (report.trashBytes > 0) {
             Spacer(Modifier.height(12.dp))
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).background(c.surface).press(label = "Çöp kutusunu aç", onClick = onTrash).padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(AdtTheme.shape).background(c.surface).pressRow(label = "Çöp kutusunu aç", onClick = onTrash).padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AdtIcon(AdtIcons.Trash, null, size = 20.dp)
@@ -324,8 +335,8 @@ private fun Summary(report: StorageReport<FileKind>, volume: StorageVolumeInfo?,
 @Composable
 private fun Meter(fraction: Float, height: Int, modifier: Modifier = Modifier) {
     val c = AdtTheme.colors
-    Box(modifier.fillMaxWidth().height(height.dp).background(c.line)) {
-        Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(height.dp).background(c.accent))
+    Box(modifier.fillMaxWidth().height(height.dp).clip(AdtTheme.pillShape).background(c.line)) {
+        Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(height.dp).clip(AdtTheme.pillShape).background(c.accent))
     }
 }
 
@@ -336,11 +347,12 @@ private fun UsageRow(
 ) {
     val c = AdtTheme.colors
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).press(role = null, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).pressRow(role = null, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AdtIcon(icon, null, tint = if (folder) c.accent else c.ink, size = 22.dp)
-        Spacer(Modifier.width(16.dp))
+        if (folder) Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { AdtIcon(icon, null, tint = c.accent, size = 30.dp) }
+        else AccentIcon(icon)
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Txt(title, AdtTheme.type.bodyStrong, maxLines = 1, modifier = Modifier.weight(1f))
