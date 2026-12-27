@@ -14,6 +14,7 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "2.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("int", "BUILD_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "0")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -33,6 +34,13 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
+        }
+        // Asıl uygulamanın yanına ayrı kurulan deneme sürümü: verisi ve adı ayrıdır, hiçbir yerde yayınlanmaz.
+        create("deneme") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            applicationIdSuffix = ".deneme"
+            versionNameSuffix = "-TEST"
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -130,6 +138,8 @@ dependencies {
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.40.1")
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.40.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     // Android sürümlerinin .so dosyaları JVM'de yüklenmez: aynı motorların masaüstü sürümleri.
     testImplementation("com.github.luben:zstd-jni:1.5.6-9")
     testRuntimeOnly("net.sf.sevenzipjbinding:sevenzipjbinding:16.02-2.01")
