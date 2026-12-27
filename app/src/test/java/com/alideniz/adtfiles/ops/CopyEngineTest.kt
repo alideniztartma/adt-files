@@ -2,6 +2,7 @@ package com.alideniz.adtfiles.ops
 
 import com.alideniz.adtfiles.FakeCtx
 import com.alideniz.adtfiles.core.Space
+import com.alideniz.adtfiles.core.TempFiles
 import com.alideniz.adtfiles.names
 import com.alideniz.adtfiles.put
 import com.alideniz.adtfiles.putRandom
@@ -124,6 +125,43 @@ class CopyEngineTest {
         }
         run(true, "albüm", fs = fs)
         assertTrue(src.names().isEmpty())
+    }
+
+    @Test fun geciciKlasoreKaynakTasinmaz() {
+        // Klasörün kendisi yeniden adlandırılamıyor ama içindekiler adlandırılabiliyor; sonra disk doluyor.
+        // İçindekiler geçici klasöre taşınsaydı, geçici klasör silinince tek kopyaları giderdi.
+        sample()
+        val before = src.tree()
+        val fs = object : CrossVolume(failAfter = 300_000) {
+            override fun rename(from: File, to: File) = if (from.isDirectory && !TempFiles.isTemp(from.name)) false else from.renameTo(to)
+        }
+        assertThrows(IOException::class.java) { run(true, "albüm", fs = fs) }
+        assertEquals(before, src.tree())
+        assertEquals(emptyList<String>(), dst.names())
+    }
+
+    @Test fun kopyalanirkenYarimKlasorGorunmez() {
+        sample()
+        var seen = ""
+        val fs = object : CrossVolume() {
+            override fun write(out: FileOutputStream, buf: ByteArray, len: Int) {
+                if (File(dst, "albüm").exists()) seen = "yarım klasör göründü"
+                super.write(out, buf, len)
+            }
+        }
+        run(false, "albüm", fs = fs)
+        assertEquals("", seen)
+        assertEquals(src.tree(), dst.tree())
+    }
+
+    @Test fun birlestirmedeYeniAltKlasorDeGeriAlinir() {
+        src.put("k/a/yeni.txt", "1"); src.putRandom("k/b.bin", 400_000); src.put("k/a/derin/x.txt", "2")
+        dst.put("k/eski.txt", "eski")
+        val before = src.tree()
+        // Alt klasör yerine konur, ardından ya da öncesinde büyük dosyada disk dolar.
+        assertThrows(IOException::class.java) { run(true, "k", mode = OverwriteMode.OVERWRITE, fs = CrossVolume(failAfter = 200_000)) }
+        assertEquals(before, src.tree())
+        assertEquals(listOf("k", "k/eski.txt"), dst.names())
     }
 
     @Test fun iptalKaynagiKorur() {

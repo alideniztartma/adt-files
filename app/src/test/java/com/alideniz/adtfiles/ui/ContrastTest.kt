@@ -18,6 +18,9 @@ class ContrastTest {
             check("ikincil", c.muted, c.paper, 4.5f)
             check("soluk", c.faint, c.paper, 4.5f)
             check("vurgu yazısı", c.accentText, c.paper, 4.5f)
+            check("kartta vurgu yazısı", c.accentText, c.surface, 4.5f)
+            check("simge kutusunda vurgu", c.accentText, c.accentSoft, 4.5f)
+            check("kartta ikincil", c.muted, c.surface, 4.5f)
             check("mürekkepte vurgu", c.accentOnInk, c.ink, 4.5f)
             check("vurgu düğmesi", c.onAccent, c.accent, 3f)
         }

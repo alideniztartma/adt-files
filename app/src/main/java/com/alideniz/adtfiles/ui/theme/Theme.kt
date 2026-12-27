@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -27,8 +28,8 @@ import com.alideniz.adtfiles.R
 
 /**
  * ADT tasarım dili — Minimal.
- * Kırık beyaz kâğıt, mürekkep siyahı, tek bir vurgu rengi; keskin köşeler,
- * büyük ve sıkışık başlıklar. ADT Files: vurgu rengi yeşil (Ayarlar'dan değiştirilebilir).
+ * Kırık beyaz kâğıt, mürekkep siyahı, tek bir vurgu rengi; yumuşak köşeli kartlar
+ * (Ayarlar'dan keskin yapılabilir), büyük ve sıkışık başlıklar. ADT Files: vurgu rengi yeşil (Ayarlar'dan değiştirilebilir).
  */
 
 val AdtGreen = Color(0xFF18B36B)
@@ -46,8 +47,10 @@ data class AdtColors(
     val onAccent: Color,
     val isDark: Boolean,
 ) {
-    /** Kâğıt üzerinde yazı olarak vurgu rengi: ton korunur, okunacak kadar koyulaşır/açılır. */
-    val accentText: Color = readable(accent, paper)
+    /** Kartlardaki vurgu tonlu simge kutusunun zemini. */
+    val accentSoft: Color = accent.copy(alpha = 0.14f).compositeOver(surface)
+    /** Kâğıt, kart ve [accentSoft] üzerinde yazı olarak vurgu rengi: ton korunur, okunacak kadar koyulaşır/açılır. */
+    val accentText: Color = readable(accent, accentSoft)
     /** Mürekkep zeminli şeritlerde (yapıştır, "bitti") vurgu yazısı. */
     val accentOnInk: Color = readable(accent, ink)
 }
@@ -144,6 +147,12 @@ object AdtTheme {
     /** Kapak, düğme ve kutuların köşe şekli (Keskin / Yumuşak / Yuvarlak). */
     val shape: Shape @Composable get() = LocalAdtShape.current
     val corner: Dp @Composable get() = LocalAdtCorner.current
+    /** Küçük kutular, rozetler: aynı oranda daha dar köşe. */
+    val smallShape: Shape @Composable get() = LocalAdtCorner.current.let { if (it <= 0.dp) RectangleShape else RoundedCornerShape(it * 0.6f) }
+    /** Kartlar, paneller, öne çıkan düğmeler: daha geniş köşe. */
+    val cardShape: Shape @Composable get() = LocalAdtCorner.current.let { if (it <= 0.dp) RectangleShape else RoundedCornerShape(it * 1.5f) }
+    /** Hap biçimi (ilerleme çubuğu, küçük noktalar); köşeler keskinse köşeli. */
+    val pillShape: Shape @Composable get() = if (LocalAdtCorner.current <= 0.dp) RectangleShape else CircleShape
     val reduceMotion: Boolean @Composable get() = LocalReduceMotion.current
 }
 

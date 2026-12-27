@@ -172,6 +172,40 @@ class ExtractSafetyTest {
         assertEquals(listOf("b", "b/1", "b/c", "b/c/2"), dest.names())
     }
 
+    @Test fun yeniKlasorBitmedenGorunmezVeBitinceTam() {
+        dest.put("durur.txt", "eski")
+        val f = tar("y.tar") { t -> t.file("proje/a.txt"); t.file("proje/alt/b.txt"); t.file("Proje/c.txt"); t.file("tek.txt") }
+        val ctx = FakeCtx()
+        extract(f, ctx)
+        assertEquals(listOf("durur.txt", "proje", "proje/a.txt", "proje/alt", "proje/alt/b.txt", "proje/c.txt", "tek.txt"), dest.names())
+        assertEquals("eski", File(dest, "durur.txt").readText())
+    }
+
+    @Test fun ayniYoldaIkiGirdiSonuncusuKalir() {
+        val f = tar("iki.tar") { t -> t.file("k/a.txt", "bir".toByteArray()); t.file("k/a.txt", "iki".toByteArray()) }
+        extract(f, FakeCtx(ConflictAction.OVERWRITE))
+        assertEquals("iki", File(dest, "k/a.txt").readText())
+        assertEquals(listOf("k", "k/a.txt"), dest.names())
+    }
+
+    @Test fun kesikArsivdeTamamlananlarKalirGeciciKlasorKalmaz() {
+        val f = tar("kesik.tar") { it.file("k/tam.txt"); it.file("k/buyuk.bin", ByteArray(300_000) { 1 }) }
+        f.writeBytes(f.readBytes().copyOf(150_000))
+        val ctx = FakeCtx()
+        assertThrows(IOException::class.java) { extract(f, ctx) }
+        assertEquals(listOf("k", "k/tam.txt"), dest.names())
+        assertEquals(listOf("kesik.tar", "kutu"), tmp.root.list()!!.sorted())
+        assertEquals("geçici klasör kalmamalı", listOf("hedef"), File(tmp.root, "kutu").list()!!.toList())
+    }
+
+    @Test fun hemDosyaHemKlasorAyniAdda() {
+        val f = tar("c.tar") { t -> t.file("k/x/icerik.txt"); t.file("k/x", "dosya".toByteArray()) }
+        val ctx = FakeCtx(ConflictAction.OVERWRITE)
+        extract(f, ctx, ExtractOptions(dest.path, overwrite = OverwriteMode.OVERWRITE, deleteArchive = true))
+        assertEquals(listOf("k", "k/x", "k/x/icerik.txt"), dest.names())
+        assertTrue("çıkmayan dosya varken arşiv silinmez", f.exists())
+    }
+
     @Test fun cokluCakismaTekSoru() {
         val f = tar("c.tar") { t -> listOf("a", "b").forEach { t.file(it) } }
         dest.put("a", "x"); dest.put("b", "x")

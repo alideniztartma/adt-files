@@ -15,6 +15,9 @@ import com.alideniz.adtfiles.core.formatBytes
 import com.alideniz.adtfiles.ui.components.foldForSearch
 import com.alideniz.adtfiles.ui.components.queryWords
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -224,6 +227,11 @@ object FileRepo {
     /** Klasördeki öğe sayısı (okunamazsa -1). Listede yalnızca görünen satırlar için istenir. */
     fun childCount(dir: String): Int = File(dir).list()?.size ?: -1
 
+    private const val PARALLEL_FROM = 200
+    private const val WORKERS = 6
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val statIo = Dispatchers.IO.limitedParallelism(WORKERS)
+
     suspend fun list(dir: String, showHidden: Boolean, sort: SortSpec, countChildren: Boolean): List<FileItem> =
         withContext(Dispatchers.IO) {
             if (Saf.isRestricted(dir)) return@withContext sorted(Saf.list(dir, showHidden), sort)
@@ -231,15 +239,20 @@ object FileRepo {
             if (!d.exists()) throw FileNotFoundException("Klasör bulunamadı: $dir")
             if (!d.isDirectory) throw IOException("Bir klasör değil: $dir")
             val children = d.listFiles() ?: throw SecurityException("Bu klasöre erişim izni yok: $dir")
-            val out = ArrayList<FileItem>(children.size)
-            children.forEachIndexed { i, f ->
-                if (i and 0xFF == 0) ensureActive()
+            // Çöp kutusu ve sürmekte olan işlerin geçici dosyaları gizliler açıkken de görünmez:
+            // çöpün kendi ekranı var, içindekilerin elle karıştırılması geri almayı bozar.
+            val shown = children.filter { f ->
                 val name = f.name
-                if (!showHidden && name.startsWith(".")) return@forEachIndexed
-                // Çöp kutusu ve sürmekte olan işlerin geçici dosyaları gizliler açıkken de görünmez:
-                // çöpün kendi ekranı var, içindekilerin elle karıştırılması geri almayı bozar.
-                if (name == TrashBin.DIR_NAME || TempFiles.isTemp(name)) return@forEachIndexed
-                out.add(toItem(f, countChildren))
+                (showHidden || !name.startsWith(".")) && name != TrashBin.DIR_NAME && !TempFiles.isTemp(name)
+            }
+            // Telefon belleği her dosya bilgisini ayrı bir uygulama katmanından geçirir; bekleme payı büyük
+            // olduğundan kalabalık klasörde birkaç kol birden sormak süreyi belirgin kısaltır.
+            val out: List<FileItem> = if (shown.size < PARALLEL_FROM) {
+                shown.mapIndexed { i, f -> if (i and 0xFF == 0) ensureActive(); toItem(f, countChildren) }
+            } else {
+                shown.chunked((shown.size / (WORKERS * 4)).coerceAtLeast(32))
+                    .map { part -> async(statIo) { ensureActive(); part.map { toItem(it, countChildren) } } }
+                    .awaitAll().flatten()
             }
             ensureActive()
             sorted(out, sort)

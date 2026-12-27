@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.exifinterface.media.ExifInterface
+import com.alideniz.adtfiles.core.TR_LOCALE
 import com.alideniz.adtfiles.archive.ArchiveEngine
 import com.alideniz.adtfiles.archive.ArchiveEntry
 import com.alideniz.adtfiles.archive.ArchiveInfo
@@ -488,7 +489,7 @@ private fun PropRow(label: String, value: String, hint: String? = null, onClick:
             .then(if (onClick != null) Modifier.press(label = label, onClick = onClick) else Modifier)
             .padding(vertical = 6.dp),
     ) {
-        Txt(label.uppercase(), AdtTheme.type.label, color = c.muted, maxLines = 1)
+        Txt(label.uppercase(TR_LOCALE), AdtTheme.type.label, color = c.muted, maxLines = 1)
         Txt(value, AdtTheme.type.body)
         if (hint != null) Txt(hint, AdtTheme.type.caption, color = if (onClick != null) c.accentText else c.faint)
     }

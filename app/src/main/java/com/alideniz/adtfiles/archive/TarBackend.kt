@@ -239,11 +239,11 @@ internal object TarBackend {
                     if (resolver.target(path0, false) != null) resolver.linksSkipped++
                     continue
                 }
-                if (!t.isFile() || done.contains(path0)) continue
+                if (!t.isFile()) continue
                 val target = resolver.target(path0, false) ?: continue
                 writeEntry(s, tin, target, t.getModTime()?.time ?: 0L, if (t.isSparse()) -1L else t.getSize(), resolver, ctx, total)
-                done.add(path0)
-                count++
+                // Aynı yol iki kez geçiyorsa (tar'a sonradan eklenmiş yeni sürüm) sonuncusu geçerlidir.
+                if (done.add(path0)) count++
             }
             if (resolver.linksSkipped > 0) ctx.note("${resolver.linksSkipped} bağlantı (link) atlandı")
         }
@@ -261,10 +261,10 @@ internal object TarBackend {
     ) {
         if (expected > 0) resolver.begin(expected, 0)
         target.parentFile?.let { resolver.ensureDir(it) }
-        val tmp = partFileFor(target)
+        val part = resolver.part(target)
         try {
             var written = 0L
-            FileOutputStream(tmp).use { out ->
+            FileOutputStream(part.file).use { out ->
                 val buf = ByteArray(BUF_SIZE)
                 while (true) {
                     ctx.ensureActive()
@@ -278,9 +278,9 @@ internal object TarBackend {
                 }
             }
             if (expected >= 0 && written != expected) throw IOException("“${target.name}” eksik çıktı: arşiv bozuk olabilir")
-            commitPart(tmp, target, modified)
+            part.commit(modified)
         } finally {
-            TempFiles.release(tmp)
+            part.discard()
         }
     }
 

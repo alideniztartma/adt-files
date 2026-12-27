@@ -210,6 +210,9 @@ internal abstract class TargetResolver(base: File) {
     private val madeDirs = LinkedHashSet<File>()
     private val readyDirs = HashSet<File>()
     private var bombAsked = false
+
+    /** [target] için yazılacak dosya; bitince [Part.commit], olmazsa [Part.discard]. */
+    open fun part(target: File): Part = Part(partFileFor(target), target)
     /** Diske yazılmayan bağlantı (link) girdileri. */
     var linksSkipped = 0
 
@@ -242,12 +245,15 @@ internal abstract class TargetResolver(base: File) {
             missing.add(d)
             d = d.parentFile
         }
-        if (!dir.mkdirs() && !dir.isDirectory) throw IOException("Klasör oluşturulamadı: ${dir.name}")
+        // Çoğu zaman tek klasör eksiktir; mkdirs her üst klasörü yeniden sorar
+        if (!(missing.size == 1 && dir.mkdir()) && !dir.mkdirs() && !dir.isDirectory) throw IOException("Klasör oluşturulamadı: ${dir.name}")
         madeDirs.addAll(missing)
         readyDirs.add(dir)
     }
 
     /** İptal/hata sonrası: bu işin açtığı ve boş kalan klasörleri kaldır. */
+    protected fun made(dir: File) = dir in madeDirs
+
     fun removeEmptyDirs() {
         for (d in madeDirs.sortedByDescending { it.path.length }) d.delete() // dolu klasörde başarısız olur
     }
@@ -265,6 +271,16 @@ internal class DestResolver(
     private val selection = EntrySelection(entries)
     private val prefix: String = normEntryPath(stripPrefix).let { if (it.isEmpty()) "" else "$it/" }
     private val safe = SafePath.Resolver(dest)
+
+    /**
+     * Bu işin açtığı klasörler önce gizli bir geçici klasörde kurulur, bitince TEK adımda yerine konur.
+     * İçlerine doğrudan yazılabildiği için dosya başına yeniden adlandırma gerekmez (telefonda en pahalı adım
+     * buydu) ve süreç yarıda ölürse ortada yarım klasör kalmaz.
+     */
+    private class Stage(val dir: File, val goal: File)
+    private var whole: Stage? = null
+    private val stages = LinkedHashMap<String, Stage?>()
+    private val direct = HashSet<File>()
     private val cache = HashMap<String, File?>()
     private val claimed = HashSet<String>()
     private val locked = protectedFiles.map { key(it) }.toHashSet()
@@ -305,7 +321,9 @@ internal class DestResolver(
             else if (rel == prefix.trimEnd('/')) return null
         }
         if (rel.isEmpty()) return null
-        val f = SafePath.relative(rel)?.let { safe.resolve(it) }
+        val clean = SafePath.relative(rel)
+        val staged = clean?.let { inStage(it, isDir) }
+        val f = staged ?: clean?.let { safe.resolve(it) }
         if (f == null) {
             if (!isDir) unsafeSkipped++
             return null
@@ -313,7 +331,10 @@ internal class DestResolver(
         if (isDir) return f
         val taken = !claimed.add(key(f))
         val isLocked = key(f) in locked
-        if (!taken && !isLocked && !Trees.present(f)) return f
+        if (!taken && !isLocked && !(if (staged != null) made(f) else Trees.present(f))) {
+            if (staged != null) direct.add(f)
+            return f
+        }
         val action = applyAll ?: when (overwrite) {
             OverwriteMode.OVERWRITE -> ConflictAction.OVERWRITE
             OverwriteMode.SKIP -> ConflictAction.SKIP
@@ -334,6 +355,48 @@ internal class DestResolver(
             ConflictAction.RENAME -> renamed(f)
             ConflictAction.CANCEL -> throw cancelled()
         }
+    }
+
+    /** Çıkarma başlarken: hedef klasör yoksa tamamı geçici klasörde kurulur. */
+    fun start() {
+        val parent = dest.absoluteFile.parentFile
+        if (Trees.present(dest) || parent == null) return ensureDir(dest)
+        ensureDir(parent)
+        whole = Stage(TempFiles.createDir(parent), dest)
+    }
+
+    /** Yol, bu işin açtığı (diskte henüz olmayan) bir klasörün altındaysa geçici yeri; değilse null. */
+    private fun inStage(rel: String, isDir: Boolean): File? {
+        whole?.let { return File(it.dir, rel) }
+        val top = rel.substringBefore('/')
+        if (!isDir && top.length == rel.length) return null
+        val goal = File(dest, top)
+        val k = top.lowercase(Locale.ROOT)
+        if (k !in stages) stages[k] = if (key(goal) in claimed || Trees.present(goal)) null else Stage(TempFiles.createDir(dest), goal)
+        val stage = stages[k] ?: return null
+        return if (top.length == rel.length) stage.dir else File(stage.dir, rel.substring(top.length + 1))
+    }
+
+    override fun part(target: File): Part =
+        if (direct.remove(target)) Part(target, target) else super.part(target)
+
+    /** Kurulan klasörleri yerlerine koyar. [failed]: iş yarıda kaldı; tamamlanan dosyalar korunur, boş kalan silinir. */
+    fun finish(failed: Boolean = false) {
+        if (failed) removeEmptyDirs()
+        for (s in listOfNotNull(whole) + stages.values.filterNotNull()) {
+            if (failed && s.dir.list().isNullOrEmpty()) { TempFiles.release(s.dir); continue }
+            var goal = s.goal
+            if (Trees.present(goal)) { // biz çalışırken biri aynı adı kullandı: üzerine yazma
+                val parent = goal.absoluteFile.parentFile ?: dest
+                goal = File(parent, Names.unique(goal.name, true) { Trees.present(File(parent, it)) })
+                ctx.note("“${s.goal.name}” o sırada oluştu; çıkarılanlar “${goal.name}” klasöründe")
+            }
+            CopyEngine.moveOver(s.dir, goal)
+            TempFiles.placed(s.dir)
+        }
+        whole = null
+        stages.clear()
+        if (failed) removeEmptyDirs()
     }
 
     private fun renamed(f: File): File =
@@ -362,11 +425,25 @@ internal class SilentContext(private val cancelled: () -> Boolean) : TaskContext
     override fun note(message: String) {}
 }
 
-/** Bir dosyanın çıkarılması bitince: geçici dosyayı tek adımda hedefin yerine koy, tarihi koru. */
-internal fun commitPart(tmp: File, target: File, modified: Long) {
-    if (modified > 0) tmp.setLastModified(modified)
-    CopyEngine.moveOver(tmp, target)
-    TempFiles.placed(tmp)
+/** Yazılmakta olan tek dosya: ya eksiksiz yerine konur ya da hiç iz bırakmaz. */
+internal class Part(val file: File, private val target: File) {
+    private var open = true
+
+    /** Tarihi koru ve tek adımda hedefin yerine koy. */
+    fun commit(modified: Long) {
+        if (modified > 0) file.setLastModified(modified)
+        if (file != target) {
+            CopyEngine.moveOver(file, target)
+            TempFiles.placed(file)
+        }
+        open = false
+    }
+
+    /** Yerine konmadıysa sil; konduysa hiçbir şey yapmaz. */
+    fun discard() {
+        if (open) TempFiles.release(file)
+        open = false
+    }
 }
 
 /** [target] için geçici dosya: aynı klasörde (yeniden adlandırma atomik olsun), günlüğe kayıtlı. */

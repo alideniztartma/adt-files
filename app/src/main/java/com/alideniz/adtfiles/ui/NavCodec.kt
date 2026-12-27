@@ -1,5 +1,6 @@
 package com.alideniz.adtfiles.ui
 
+import com.alideniz.adtfiles.data.Category
 import com.alideniz.adtfiles.data.Clipboard
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,6 +42,7 @@ internal object NavCodec {
             Screen.Trash -> o.put("t", "trash")
             Screen.Recent -> o.put("t", "recent")
             is Screen.Analysis -> o.put("t", "analysis").put("p", s.root)
+            is Screen.Category -> o.put("t", "category").put("p", s.category.name)
         }
     }
 
@@ -62,6 +64,7 @@ internal object NavCodec {
                 "trash" -> Screen.Trash
                 "recent" -> Screen.Recent
                 "analysis" -> Screen.Analysis(p)
+                "category" -> Category.entries.firstOrNull { it.name == p }?.let { Screen.Category(it) }
                 else -> null
             }
         }

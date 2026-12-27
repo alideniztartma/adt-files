@@ -1,5 +1,9 @@
 package com.alideniz.adtfiles.ui
 
+import androidx.compose.ui.unit.dp
+import com.alideniz.adtfiles.data.Category
+import com.alideniz.adtfiles.ui.screens.CategoryContent
+
 import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -92,7 +96,7 @@ class ScreensTest {
         rule.setContent {
             val l = look
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, l.fontScale)) {
-                AdtTheme(themeMode = if (l.dark) "dark" else "light", accent = AdtGreen) {
+                AdtTheme(themeMode = if (l.dark) "dark" else "light", accent = AdtGreen, corner = 12.dp) {
                     Box(Modifier.fillMaxSize().background(AdtTheme.colors.paper)) { key(content, l) { content?.invoke() } }
                 }
             }
@@ -187,10 +191,16 @@ class ScreensTest {
 
         val recent = root.walkTopDown().filter { it.isFile && !it.path.contains("/.") }.map { FileRepo.toItem(it) }.sortedByDescending { it.modified }.toList()
         shot("34-son-dosyalar") { RecentContent(state, recent, false) }
+        shot("35-belgeler") { CategoryContent(state, Category.DOC, recent.filter { it.kind in Category.DOC.kinds }, false) }
+        shot("36-gorseller", light, dark) { CategoryContent(state, Category.IMAGE, recent.filter { it.kind in Category.IMAGE.kinds }, false) }
     }
 
     @Test fun ayarlarVeIzin() {
         shot("40-ayarlar") { SettingsScreen {} }
+        shot("42-ayarlar-gorunum") { SettingsScreen("LOOK") {} }
+        shot("43-ayarlar-dosyalar", light, dark) { SettingsScreen("FILES") {} }
+        shot("44-ayarlar-arsiv", light, dark) { SettingsScreen("ARCHIVES") {} }
+        shot("45-hakkinda", light, dark) { SettingsScreen("ABOUT") {} }
         shot("41-izin", light, dark, big) { AccessPermissionScreen {} }
     }
 

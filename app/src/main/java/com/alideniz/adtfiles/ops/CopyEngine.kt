@@ -11,6 +11,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
 
 /**
  * Kopyalama / taşıma motoru (Android'e bağlı değildir). Güvenceler:
@@ -18,6 +19,8 @@ import java.nio.file.StandardCopyOption
  *  - Birimler arası taşımada kaynak, o öğenin TAMAMI kopyalanıp diske işlendikten sonra silinir.
  *  - İptal ya da hatada bu işin yeni oluşturduğu kopyalar geri alınır, kaynağa dokunulmaz.
  *  - Üzerine yazarken eski dosya, yenisi hazır olana kadar yerinde kalır.
+ *  - Yeni bir klasör gizli bir geçici klasörde kurulur ve bitince tek adımda yerine konur: yarım klasör görünmez,
+ *    dosya başına yeniden adlandırma da gerekmez.
  */
 internal class CopyEngine(
     private val ctx: TaskContext,
@@ -34,7 +37,7 @@ internal class CopyEngine(
     }
 
     /** [target]: diske indirilmesi en sona bırakılan küçük kopya (null: zaten indirildi). */
-    private class Copied(val src: File, val length: Long, val modified: Long, val target: File?)
+    private class Copied(val src: File, val length: Long, val modified: Long, var target: File?)
 
     private var done = 0L
     private var total = 0L
@@ -50,6 +53,8 @@ internal class CopyEngine(
     private val copied = ArrayList<Copied>()
     private val emptiedDirs = ArrayList<File>()
     private val buf = ByteArray(BUFFER)
+    /** Geçici klasörün içindeyiz: burada bizden başkasının dosyası olamaz, doğrudan yazılır. */
+    private var staged = false
 
     private fun advance(bytes: Long, name: String) {
         done += bytes
@@ -120,6 +125,7 @@ internal class CopyEngine(
         created.clear()
         copied.clear()
         emptiedDirs.clear()
+        staged = false
         try {
             transfer(src, target, bytes)
             syncSmall()
@@ -167,8 +173,9 @@ internal class CopyEngine(
         val srcIsDir = src.isDirectory && !srcIsLink
         val merge = srcIsDir && Trees.isRealDir(target)
 
-        // Aynı birimde taşıma: tek bir rename(2) yeterli.
-        if (move && !merge) {
+        // Aynı birimde taşıma: tek bir rename(2) yeterli. Geçici klasöre ASLA kaynak taşınmaz: iş yarıda kalırsa
+        // o klasör siliniyor, içindeki de tek kopya olurdu.
+        if (move && !merge && !staged) {
             val bytes = knownBytes ?: Trees.size(src) { ctx.isCancelled }
             if (replace(src, target)) {
                 advance(bytes, src.name)
@@ -183,13 +190,12 @@ internal class CopyEngine(
 
         if (srcIsDir) {
             if (!merge) {
-                Space.require(target.absoluteFile.parentFile ?: target, knownBytes ?: 0L)
-                if (Trees.present(target)) {
-                    // Dosyanın yerine klasör geliyor: klasör hazır olana kadar eskisi durmalı.
-                    copyDirOver(src, target)
+                if (!staged) {
+                    Space.require(target.absoluteFile.parentFile ?: target, knownBytes ?: 0L)
+                    copyDirStaged(src, target)
                     return
                 }
-                if (!target.mkdirs()) throw IOException("Klasör oluşturulamadı: ${target.absolutePath}")
+                if (!target.mkdir()) throw IOException("Klasör oluşturulamadı: ${target.absolutePath}")
                 created.add(target)
             }
             copyChildren(src, target)
@@ -202,30 +208,40 @@ internal class CopyEngine(
 
     private suspend fun copyChildren(src: File, target: File) {
         val children = src.listFiles() ?: throw IOException("Klasör okunamadı: ${src.absolutePath}")
+        // Geçici klasörde çakışma ancak kaynağın kendi içinden gelebilir ("Oku.txt" + "oku.txt", harf duyarsız bellekte).
+        val names = if (staged) HashSet<String>(children.size * 2) else null
         for (c in children) {
             ctx.ensureActive()
             val st = Trees.stat(c)
             val cIsDir = st?.isDirectory == true
-            val ct = resolve(c, File(target, c.name), cIsDir)
+            val fresh = names?.add(c.name.lowercase(Locale.ROOT)) == true
+            val ct = if (fresh) File(target, c.name) else resolve(c, File(target, c.name), cIsDir)
             if (ct == null) {
                 skipped++
                 advance(Trees.size(c) { ctx.isCancelled }, c.name)
                 continue
             }
-            // Aynı klasörde yan yana duran sıradan dosyalar en sık durum: ek soru sormadan kopyala
-            if (!move && st?.isRegularFile == true) copyFile(c, ct)
+            // Sıradan dosya en sık durum: ek soru sormadan kopyala
+            if ((!move || staged) && st?.isRegularFile == true) copyFile(c, ct, fresh)
             else transfer(c, ct, if (cIsDir) null else c.length())
         }
     }
 
-    private suspend fun copyDirOver(src: File, target: File) {
+    private suspend fun copyDirStaged(src: File, target: File) {
         val parent = target.absoluteFile.parentFile ?: throw IOException("Geçersiz hedef: ${target.path}")
         val stage = TempFiles.createDir(parent)
+        val from = created.size
         try {
-            copyChildren(src, stage)
+            staged = true
+            try { copyChildren(src, stage) } finally { staged = false }
             stage.setLastModified(src.lastModified())
+            syncSmall()
+            // Hedefte aynı adda bir dosya varsa klasör hazır olana kadar durur, sonra tek adımda yerini bırakır.
             if (!replace(stage, target)) throw IOException("Hedef yazılamadı: ${target.absolutePath}")
-            created.add(target)
+            TempFiles.placed(stage)
+            // Geri alma listesi artık asıl yerlerini göstermeli
+            for (i in from until created.size) created[i] = File(target, created[i].path.substring(stage.path.length + 1))
+            created.add(from, target)
             if (move) emptiedDirs.add(src)
         } finally {
             TempFiles.release(stage)
@@ -251,13 +267,13 @@ internal class CopyEngine(
     }
 
     /** Geçici dosyaya yazar, boyutu doğrular, sonra hedefin yerine koyar. */
-    private fun copyFile(src: File, target: File) {
+    private fun copyFile(src: File, target: File, fresh: Boolean = false) {
         val parent = target.absoluteFile.parentFile ?: throw IOException("Geçersiz hedef: ${target.path}")
         val length = src.length()
         val modified = src.lastModified()
         if (length >= CHECK_SPACE_FROM) Space.require(parent, length)
-        val existed = Trees.present(target)
-        val tmp = TempFiles.create(parent)
+        val existed = !staged && Trees.present(target)
+        val tmp = if (fresh) target else TempFiles.create(parent)
         var inPlace = false
         try {
             var n = 0L
@@ -282,7 +298,7 @@ internal class CopyEngine(
             }
             if (n < length || tmp.length() != n) throw IOException("Kopya doğrulanamadı: ${src.name}")
             if (modified > 0) tmp.setLastModified(modified)
-            if (!(if (existed) replace(tmp, target) else fs.rename(tmp, target))) throw IOException("Hedef yazılamadı: ${target.absolutePath}")
+            if (tmp !== target && !(if (existed) replace(tmp, target) else fs.rename(tmp, target))) throw IOException("Hedef yazılamadı: ${target.absolutePath}")
             inPlace = true
             if (!existed) created.add(target)
             if (move) { if (synced) copied.add(Copied(src, n, modified, if (later) target else null)) else unsynced++ }
@@ -299,6 +315,7 @@ internal class CopyEngine(
         while (it.hasNext()) {
             val c = it.next()
             val t = c.target ?: continue
+            c.target = null
             if (ctx.isCancelled) cancelled()
             val ok = try {
                 FileOutputStream(t, true).use { o -> trySync(o, t) } && t.length() == c.length

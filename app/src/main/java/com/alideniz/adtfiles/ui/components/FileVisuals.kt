@@ -97,13 +97,13 @@ private fun folderSubtitle(item: FileItem, showCount: Boolean, showSize: Boolean
     return fileItemSubtitle(item, showCount, count, bytes)
 }
 
-/** Türün kare rozeti: arşiv mürekkep zeminli, diğerleri yüzey zeminli; bilinmeyen türde uzantı yazılır. */
+/** Türün kare rozeti: arşiv vurgu tonlu, diğerleri yüzey zeminli; bilinmeyen türde uzantı yazılır. */
 @Composable
 fun FileKindTile(kind: FileKind, ext: String, modifier: Modifier = Modifier) {
     val c = AdtTheme.colors
     val strong = kind == FileKind.ARCHIVE
-    val bg = if (strong) c.ink else c.surface
-    val fg = if (strong) c.paper else c.ink
+    val bg = if (strong) c.accentSoft else c.surface
+    val fg = if (strong) c.accentText else c.ink
     BoxWithConstraints(modifier.clip(AdtTheme.shape).background(bg), contentAlignment = Alignment.Center) {
         val side = if (maxWidth < maxHeight) maxWidth else maxHeight
         val shortExt = ext.substringAfterLast('.').uppercase()
@@ -162,10 +162,10 @@ fun SelectMark(selected: Boolean, modifier: Modifier = Modifier) {
     val c = AdtTheme.colors
     Box(
         modifier
-            .size(22.dp)
-            .clip(AdtTheme.shape)
+            .size(24.dp)
+            .clip(AdtTheme.pillShape)
             .background(if (selected) c.accent else c.paper.copy(alpha = 0.85f))
-            .border(1.5.dp, if (selected) c.accent else c.ink, AdtTheme.shape),
+            .border(1.5.dp, if (selected) c.accent else c.faint, AdtTheme.pillShape),
         contentAlignment = Alignment.Center,
     ) {
         if (selected) AdtIcon(AdtIcons.Check, null, tint = c.onAccent, size = 16.dp)
@@ -199,7 +199,7 @@ fun FileListRowFrame(
             .heightIn(min = 68.dp)
             .background(if (selected) c.tint(0.10f) else Color.Transparent)
             .drawBehind { if (selected) drawRect(accent, size = Size(4.dp.toPx(), size.height)) }
-            .press(
+            .pressRow(
                 role = null, selected = if (selectionMode) selected else null,
                 onLongClick = onLongClick, onClick = onClick,
             )

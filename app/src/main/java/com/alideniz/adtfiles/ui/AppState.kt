@@ -49,6 +49,8 @@ sealed interface Screen {
     data object Settings : Screen
     data object Trash : Screen
     data object Recent : Screen
+    /** Telefonun tamamındaki aynı tür dosyalar. */
+    data class Category(val category: com.alideniz.adtfiles.data.Category) : Screen
     /** Depolama analizi. */
     data class Analysis(val root: String) : Screen
 }
@@ -162,6 +164,7 @@ class AppState(val activity: ComponentActivity, startDir: String) {
 
     fun pop() {
         if (stack.size > 1) {
+            if (stack.last().screen is Screen.Category) selection = emptySet()
             navForward = false
             stack.removeAt(stack.lastIndex)
         }
@@ -238,6 +241,7 @@ class AppState(val activity: ComponentActivity, startDir: String) {
     fun openTool(screen: Screen) {
         drawerOpen = false
         if (stack.last().screen == screen) return
+        selection = emptySet()
         push(screen)
     }
 
@@ -273,6 +277,7 @@ class AppState(val activity: ComponentActivity, startDir: String) {
                 val up = upTarget(t.dir)
                 if (up != null) { setBrowserDir(up); return }
             }
+            is Screen.Category -> if (selection.isNotEmpty()) { selection = emptySet(); return }
             is Screen.Archive -> if (t.innerDir.isNotEmpty()) {
                 replaceTop(t.copy(innerDir = t.innerDir.substringBeforeLast('/', "")))
                 return

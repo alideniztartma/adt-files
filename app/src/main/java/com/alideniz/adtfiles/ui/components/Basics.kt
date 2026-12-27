@@ -1,7 +1,6 @@
 package com.alideniz.adtfiles.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,12 +34,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -52,7 +50,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.alideniz.adtfiles.core.TR_LOCALE
 import com.alideniz.adtfiles.ui.icons.AdtIcon
 import com.alideniz.adtfiles.ui.icons.AdtIcons
 import com.alideniz.adtfiles.ui.theme.AdtTheme
@@ -136,6 +134,83 @@ fun Modifier.press(
         )
 }
 
+/** Liste satırları: basınca küçülmez, zemini hafifçe koyulaşır (kart içinde satırlar yerinden oynamaz). */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.pressRow(
+    enabled: Boolean = true,
+    role: Role? = Role.Button,
+    label: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    selected: Boolean? = null,
+    toggled: Boolean? = null,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val hapticsOn = LocalHapticsEnabled.current
+    val ink = AdtTheme.colors.ink
+    val shade = animateFloatAsState(if (pressed) 0.07f else 0f, tween(if (pressed) 90 else 260), label = "row")
+    this
+        .drawBehind { if (shade.value > 0f) drawRect(ink.copy(alpha = shade.value)) }
+        .semantics {
+            if (selected != null) this.selected = selected
+            if (toggled != null) this.toggleableState = ToggleableState(toggled)
+        }
+        .combinedClickable(
+            interactionSource = source,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClickLabel = label,
+            onLongClick = onLongClick?.let { long ->
+                {
+                    if (hapticsOn) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    long()
+                }
+            },
+            onClick = {
+                if (hapticsOn) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        )
+}
+
+/** İçerik gelene kadar yerini tutan, üzerinden ışık geçen kutu. */
+@Composable
+fun Modifier.shimmer(shape: Shape = AdtTheme.smallShape): Modifier {
+    val c = AdtTheme.colors
+    val base = c.surface
+    val light = androidx.compose.ui.graphics.lerp(c.surface, c.ink, if (c.isDark) 0.09f else 0.05f)
+    val phase = if (AdtTheme.reduceMotion) null else rememberInfiniteTransition(label = "shimmer")
+        .animateFloat(0f, 1f, infiniteRepeatable(tween(1300, easing = androidx.compose.animation.core.LinearEasing)), label = "shimmerX")
+    return this.clip(shape).drawBehind {
+        drawRect(base)
+        val p = phase?.value ?: return@drawBehind
+        val w = 420.dp.toPx()
+        val x = -w + p * (w + 700.dp.toPx())
+        drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(base, light, base), startX = x, endX = x + w))
+    }
+}
+
+/** Dosya satırlarının yükleniyor hâli: gerçek satırlarla aynı ölçüde, liste gelince sayfa zıplamaz. */
+@Composable
+fun SkeletonRows(count: Int = 9, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(top = 4.dp)) {
+        repeat(count) { i ->
+            Row(Modifier.height(68.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).shimmer(AdtTheme.shape))
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Box(Modifier.width((150 + (i * 53) % 90).dp).height(13.dp).shimmer())
+                    Spacer(Modifier.height(9.dp))
+                    Box(Modifier.width((90 + (i * 37) % 60).dp).height(10.dp).shimmer())
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun IconBtn(
     icon: ImageVector,
@@ -190,7 +265,7 @@ fun Btn(
             AdtIcon(icon, null, tint = fg, size = 20.dp)
             Spacer(Modifier.width(10.dp))
         }
-        Txt(text.uppercase(), AdtTheme.type.label, color = fg, maxLines = 1)
+        Txt(text.uppercase(TR_LOCALE), AdtTheme.type.label, color = fg, maxLines = 1)
     }
 }
 
@@ -230,7 +305,7 @@ fun SectionTitle(
         Txt(title, AdtTheme.type.headline, modifier = Modifier.weight(1f), maxLines = 1)
         if (action != null && onAction != null) {
             Txt(
-                action.uppercase(), AdtTheme.type.label,
+                action.uppercase(TR_LOCALE), AdtTheme.type.label,
                 modifier = Modifier
                     .press(label = action, onClick = onAction)
                     .padding(vertical = 6.dp, horizontal = 2.dp),
@@ -243,59 +318,6 @@ fun SectionTitle(
 fun Line(modifier: Modifier = Modifier, color: Color = AdtTheme.colors.line) {
     Box(modifier.fillMaxWidth().height(1.dp).background(color))
 }
-
-/** Albüm kapağı. Yüklenene kadar kapağın yerinde soluk bir nota durur. */
-@Composable
-fun Cover(
-    url: String?,
-    modifier: Modifier = Modifier,
-    shape: Shape = AdtTheme.shape,
-    contentDescription: String? = null,
-) {
-    val c = AdtTheme.colors
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(c.surface),
-        contentAlignment = Alignment.Center,
-    ) {
-        AdtIcon(AdtIcons.Note, null, tint = c.line, size = 28.dp)
-        if (!url.isNullOrBlank()) {
-            AsyncImage(
-                model = url,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-            )
-        }
-    }
-}
-
-/** Çalmakta olan şarkıyı gösteren üç çubuklu küçük animasyon. */
-@Composable
-fun PlayingBars(color: Color, playing: Boolean, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "bars")
-    val heights = listOf(0, 180, 360).map { delay ->
-        transition.animateFloat(
-            initialValue = 0.25f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(520, delayMillis = delay, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bar$delay",
-        )
-    }
-    Row(modifier.size(18.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
-        heights.forEach { h ->
-            Box(
-                Modifier
-                    .width(4.dp)
-                    .fillMaxHeightFraction(if (playing) h.value else 0.3f)
-                    .background(color)
-            )
-        }
-    }
-}
-
-private fun Modifier.fillMaxHeightFraction(f: Float) = this.then(Modifier.height((18 * f).dp))
 
 @Composable
 fun LoadingBlock(modifier: Modifier = Modifier) {
@@ -317,6 +339,7 @@ fun LoadingBlock(modifier: Modifier = Modifier) {
                     .padding(horizontal = 5.dp)
                     .size(10.dp)
                     .graphicsLayer { alpha = a }
+                    .clip(AdtTheme.pillShape)
                     .background(if (d == 150) c.accent else c.ink)
             )
         }
@@ -328,7 +351,7 @@ fun MessageBlock(
     title: String,
     message: String,
     modifier: Modifier = Modifier,
-    icon: ImageVector = AdtIcons.Note,
+    icon: ImageVector = AdtIcons.File,
     action: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
@@ -339,8 +362,8 @@ fun MessageBlock(
             .padding(horizontal = 32.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(64.dp).clip(CircleShape).background(c.accent), contentAlignment = Alignment.Center) {
-            AdtIcon(icon, null, tint = c.onAccent, size = 28.dp)
+        Box(Modifier.size(72.dp).clip(AdtTheme.cardShape).background(c.accentSoft), contentAlignment = Alignment.Center) {
+            AdtIcon(icon, null, tint = c.accentText, size = 32.dp)
         }
         Spacer(Modifier.height(20.dp))
         Txt(title, AdtTheme.type.title, align = TextAlign.Center)

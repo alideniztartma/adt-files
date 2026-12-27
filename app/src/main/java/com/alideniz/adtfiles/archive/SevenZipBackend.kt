@@ -191,7 +191,7 @@ internal object SevenZipBackend {
         var currentIndex = -1
         var currentMode: ExtractAskMode? = null
         var currentOut: BufferedOutputStream? = null
-        var currentTmp: File? = null
+        var currentPart: Part? = null
         val okIndices = ArrayList<Int>()
         val failed = ArrayList<Pair<Int, ExtractOperationResult?>>()
         var passwordNeeded = false
@@ -234,9 +234,9 @@ internal object SevenZipBackend {
                     return null
                 }
                 target.parentFile?.let { if (resolver != null) resolver.ensureDir(it) else it.mkdirs() }
-                val tmp = partFileFor(target)
-                val out = BufferedOutputStream(FileOutputStream(tmp), BUF_SIZE)
-                currentTmp = tmp
+                val part = resolver?.part(target) ?: Part(partFileFor(target), target)
+                currentPart = part
+                val out = BufferedOutputStream(FileOutputStream(part.file), BUF_SIZE)
                 currentOut = out
                 return ISequentialOutStream { data ->
                     try {
@@ -257,36 +257,36 @@ internal object SevenZipBackend {
         override fun setOperationResult(extractOperationResult: ExtractOperationResult?) {
             val idx = currentIndex
             val out = currentOut
-            val tmp = currentTmp
+            val part = currentPart
             currentOut = null
-            currentTmp = null
+            currentPart = null
             // Tampondaki son baytlar burada diske iner: hata yutulursa eksik dosya "tamam" sayılırdı.
             try {
                 out?.close()
             } catch (ex: IOException) {
-                TempFiles.release(tmp)
+                part?.discard()
                 fail("Yazılamadı", ex)
             }
             val wanted = testMode || (currentMode == ExtractAskMode.EXTRACT && targets.containsKey(idx))
             if (!wanted) {
-                TempFiles.release(tmp)
+                part?.discard()
                 return
             }
             if (extractOperationResult == ExtractOperationResult.OK) {
-                if (tmp != null) {
+                if (part != null) {
                     val target = targets[idx]
                     if (target != null) {
                         try {
-                            commitPart(tmp, target, entries[idx]?.modified ?: 0L)
+                            part.commit(entries[idx]?.modified ?: 0L)
                         } catch (ex: IOException) {
-                            TempFiles.release(tmp)
+                            part?.discard()
                             fail("Taşınamadı: ${target.name}", ex)
                         }
                     }
                 }
                 okIndices.add(idx)
             } else {
-                TempFiles.release(tmp)
+                part?.discard()
                 failed.add(idx to extractOperationResult)
             }
         }
@@ -304,9 +304,9 @@ internal object SevenZipBackend {
 
         fun closeCurrent() {
             closeQuietly(currentOut)
-            TempFiles.release(currentTmp)
+            currentPart?.discard()
             currentOut = null
-            currentTmp = null
+            currentPart = null
         }
     }
 

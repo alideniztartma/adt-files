@@ -23,8 +23,9 @@ object Prefs {
     /** ARGB vurgu rengi (varsayılan ADT yeşili). */
     val accent = MutableStateFlow(0xFF18B36B.toInt())
     val pureBlack = MutableStateFlow(false)
-    /** Köşe yuvarlaklığı dp (0 = keskin, ADT Music gibi). */
-    val corner = MutableStateFlow(0)
+    /** Köşe yuvarlaklığı dp: 0 keskin, 12 yumuşak, 22 yuvarlak (ADT Music ile aynı). */
+    const val DEFAULT_CORNER = 12
+    val corner = MutableStateFlow(DEFAULT_CORNER)
     val fontScale = MutableStateFlow(1f)
     val reduceMotion = MutableStateFlow(false)
     val haptics = MutableStateFlow(true)
@@ -74,7 +75,7 @@ object Prefs {
         themeMode.value = sp.getString("themeMode", "system")!!
         accent.value = sp.getInt("accent", 0xFF18B36B.toInt())
         pureBlack.value = sp.getBoolean("pureBlack", false)
-        corner.value = sp.getInt("corner", 0)
+        corner.value = sp.getInt("corner2", DEFAULT_CORNER)
         fontScale.value = sp.getFloat("fontScale", 1f)
         reduceMotion.value = sp.getBoolean("reduceMotion", false)
         haptics.value = sp.getBoolean("haptics", true)
@@ -120,7 +121,7 @@ object Prefs {
     fun setThemeMode(v: String) { themeMode.value = v; edit { putString("themeMode", v) } }
     fun setAccent(v: Int) { accent.value = v; edit { putInt("accent", v) } }
     fun setPureBlack(v: Boolean) { pureBlack.value = v; edit { putBoolean("pureBlack", v) } }
-    fun setCorner(v: Int) { corner.value = v; edit { putInt("corner", v) } }
+    fun setCorner(v: Int) { corner.value = v; edit { putInt("corner2", v) } }
     fun setFontScale(v: Float) { fontScale.value = v; edit { putFloat("fontScale", v) } }
     fun setReduceMotion(v: Boolean) { reduceMotion.value = v; edit { putBoolean("reduceMotion", v) } }
     fun setHaptics(v: Boolean) { haptics.value = v; edit { putBoolean("haptics", v) } }

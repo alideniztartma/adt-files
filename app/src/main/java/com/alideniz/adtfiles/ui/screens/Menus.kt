@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.alideniz.adtfiles.core.TR_LOCALE
 import com.alideniz.adtfiles.BuildConfig
 import com.alideniz.adtfiles.archive.ArchiveEngine
 import com.alideniz.adtfiles.archive.ArchiveInfo
@@ -317,7 +318,7 @@ fun AppDialogLayer(state: AppState) {
 private fun InfoLine(label: String, value: String) {
     val c = AdtTheme.colors
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Txt(label.uppercase(), AdtTheme.type.label, color = c.muted)
+        Txt(label.uppercase(TR_LOCALE), AdtTheme.type.label, color = c.muted)
         Spacer(Modifier.height(2.dp))
         Txt(value, AdtTheme.type.body)
     }

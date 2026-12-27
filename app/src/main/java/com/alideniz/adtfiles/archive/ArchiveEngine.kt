@@ -225,7 +225,7 @@ object ArchiveEngine {
         val done = HashSet<String>()
         var count = 0
         try {
-            resolver.ensureDir(dest)
+            resolver.start()
             passwordLoop(archivePath, opts.password, ctx) { pw ->
                 try {
                     count += extractCore(archivePath, opts.charset, pw, resolver, ctx, done)
@@ -234,8 +234,9 @@ object ArchiveEngine {
                     throw e
                 }
             }
+            resolver.finish()
         } catch (e: Throwable) {
-            resolver.removeEmptyDirs()
+            try { resolver.finish(failed = true) } catch (x: IOException) { e.addSuppressed(x) }
             if (count > 0) ctx.note("$count dosya tamamlanmıştı, yerinde bırakıldı")
             throw e
         }

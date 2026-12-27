@@ -45,9 +45,30 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.launch
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.alideniz.adtfiles.core.TR_LOCALE
 import com.alideniz.adtfiles.ui.icons.AdtIcon
 import com.alideniz.adtfiles.ui.theme.AdtTheme
 
@@ -85,10 +106,10 @@ fun AdtDialog(
                 modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
-                    .clip(AdtTheme.shape)
+                    .clip(AdtTheme.cardShape)
                     .background(c.paper)
-                    .border(1.5.dp, c.ink, AdtTheme.shape)
-                    .padding(top = 20.dp, bottom = 12.dp),
+                    .border(1.dp, c.line, AdtTheme.cardShape)
+                    .padding(top = 22.dp, bottom = 14.dp),
             ) {
                 Txt(title, AdtTheme.type.headline, modifier = Modifier.padding(horizontal = 20.dp), maxLines = 2)
                 Spacer(Modifier.height(14.dp))
@@ -138,7 +159,7 @@ fun DialogButtons(
 @Composable
 fun TextBtn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = AdtTheme.colors.ink) {
     Txt(
-        text.uppercase(), AdtTheme.type.label, color = color, maxLines = 1,
+        text.uppercase(TR_LOCALE), AdtTheme.type.label, color = color, maxLines = 1,
         modifier = modifier.press(label = text, onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),
     )
 }
@@ -160,6 +181,43 @@ fun AdtSheet(
     state.targetState = visible
     if (!state.currentState && !state.targetState && state.isIdle) return
     if (visible) BackHandler(onBack = onDismiss)
+    val reduce = AdtTheme.reduceMotion
+    val r = AdtTheme.corner * 1.7f
+    val shape = if (r <= 0.dp) RectangleShape else RoundedCornerShape(topStart = r, topEnd = r)
+    // Panel parmakla aşağı çekilerek de kapanır
+    val pulled = remember { Animatable(0f) }
+    var height by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val dismiss by rememberUpdatedState(onDismiss)
+    LaunchedEffect(visible) { if (visible) pulled.snapTo(0f) }
+    fun pull(dy: Float) { scope.launch { pulled.snapTo((pulled.value + dy).coerceAtLeast(0f)) } }
+    fun release(velocity: Float) {
+        if (pulled.value > height * 0.3f || (velocity > 1800f && pulled.value > 0f)) dismiss()
+        else scope.launch { pulled.animateTo(0f, spring(stiffness = 600f)) }
+    }
+    // İçindeki liste en üstteyken aşağı çekmek paneli indirir
+    val nested = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (pulled.value <= 0f || available.y >= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+                val used = available.y.coerceAtLeast(-pulled.value)
+                pull(used)
+                return Offset(0f, used)
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y <= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+                pull(available.y)
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pulled.value <= 0f) return Velocity.Zero
+                release(available.y)
+                return available
+            }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(state, enter = fadeIn(tween(160)), exit = fadeOut(tween(160))) {
             Box(
@@ -172,22 +230,32 @@ fun AdtSheet(
         AnimatedVisibility(
             state,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(tween(220)) { it },
-            exit = slideOutVertically(tween(180)) { it },
+            enter = if (reduce) fadeIn(tween(120)) else slideInVertically(spring(dampingRatio = 0.92f, stiffness = 380f)) { it },
+            exit = if (reduce) fadeOut(tween(120)) else slideOutVertically(tween(200, easing = FastOutLinearInEasing)) { it },
         ) {
             Column(
                 Modifier
+                    // Yatayda ve tablette panel boydan boya uzamaz
+                    .widthIn(max = 640.dp)
                     .fillMaxWidth()
-                    .heightIn(max = 640.dp)
+                    .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.88f).dp)
+                    .onSizeChanged { height = it.height }
+                    .graphicsLayer { translationY = pulled.value }
+                    .clip(shape)
                     .background(c.paper)
+                    .border(1.dp, c.line, shape)
+                    .nestedScroll(nested)
+                    .draggable(rememberDraggableState { pull(it) }, Orientation.Vertical, onDragStopped = { release(it) })
                     .clickable(remember { MutableInteractionSource() }, indication = null) {}
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(top = 8.dp, bottom = 12.dp),
+                    .padding(bottom = 12.dp),
             ) {
-                Box(Modifier.fillMaxWidth().height(4.dp).background(c.accent))
+                Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.width(36.dp).height(4.dp).clip(AdtTheme.pillShape).background(c.faint.copy(alpha = 0.6f)))
+                }
                 if (title != null) {
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(8.dp))
                     Txt(title, AdtTheme.type.title, modifier = Modifier.padding(horizontal = 20.dp), maxLines = 2)
                     if (subtitle != null) {
                         Txt(subtitle, AdtTheme.type.caption, color = c.muted, modifier = Modifier.padding(horizontal = 20.dp), maxLines = 2)
@@ -216,7 +284,7 @@ fun MenuRow(
         modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .press(enabled = enabled, label = label, onClick = onClick)
+            .pressRow(enabled = enabled, label = label, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -266,7 +334,7 @@ fun <T> ChoiceChips(options: List<Pair<T, String>>, selected: T, onSelect: (T) -
 /** Küçük, büyük harfli alan etiketi (formlarda). */
 @Composable
 fun FieldLabel(text: String, modifier: Modifier = Modifier) {
-    Txt(text.uppercase(), AdtTheme.type.label, color = AdtTheme.colors.muted, modifier = modifier.padding(top = 14.dp, bottom = 6.dp))
+    Txt(text.uppercase(TR_LOCALE), AdtTheme.type.label, color = AdtTheme.colors.muted, modifier = modifier.padding(top = 14.dp, bottom = 6.dp))
 }
 
 /** Tek satırlık metin isteyen diyalog (yeni klasör, yeniden adlandır…). */
@@ -330,7 +398,7 @@ fun ConfirmDialog(
 @Composable
 fun ProgressBar(fraction: Float?, modifier: Modifier = Modifier) {
     val c = AdtTheme.colors
-    Box(modifier.fillMaxWidth().height(6.dp).background(c.line)) {
+    Box(modifier.fillMaxWidth().height(6.dp).clip(AdtTheme.pillShape).background(c.line)) {
         if (fraction != null) {
             Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(6.dp).background(c.accent))
         } else {

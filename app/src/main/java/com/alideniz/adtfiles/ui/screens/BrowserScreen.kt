@@ -55,7 +55,7 @@ import com.alideniz.adtfiles.ui.components.FileGridCell
 import com.alideniz.adtfiles.ui.components.FileRow
 import com.alideniz.adtfiles.ui.components.IconBtn
 import com.alideniz.adtfiles.ui.components.Line
-import com.alideniz.adtfiles.ui.components.LoadingBlock
+import com.alideniz.adtfiles.ui.components.SkeletonRows
 import com.alideniz.adtfiles.ui.components.MessageBlock
 import com.alideniz.adtfiles.ui.components.PathCrumbs
 import com.alideniz.adtfiles.ui.components.TextBtn
@@ -126,7 +126,7 @@ fun BrowserScreen(state: AppState, dir: String) {
             val list = items
             FolderEnter(state, dir, ready = list != null) {
                 when {
-                    list == null -> LoadingBlock()
+                    list == null -> SkeletonRows()
                     grantPath != null -> MessageBlock(
                         "Bu klasörü kullan",
                         "Android, bu klasöre yalnızca senin iznin ile girmeye izin veriyor. " +
@@ -153,8 +153,8 @@ fun BrowserScreen(state: AppState, dir: String) {
                     Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 20.dp, bottom = if (hasBottomBar) 16.dp else navBottom + 20.dp)
-                        .size(56.dp)
-                        .clip(AdtTheme.shape)
+                        .size(58.dp)
+                        .clip(AdtTheme.cardShape)
                         .background(c.accent)
                         .press(label = "Oluştur", onClick = { state.sheet = AppSheet.Create(dir) }),
                     contentAlignment = Alignment.Center,
@@ -226,7 +226,7 @@ private fun BrowserHeader(state: AppState, dir: String, count: Int?) {
 }
 
 @Composable
-private fun BrowserSelectionHeader(state: AppState, count: Int) {
+internal fun BrowserSelectionHeader(state: AppState, count: Int) {
     val c = AdtTheme.colors
     Column(Modifier.fillMaxWidth().background(c.paper).statusBarsPadding()) {
         Row(
@@ -338,7 +338,7 @@ private fun BrowserGrid(
 
 /** Seçim modunda alttaki eylem çubuğu. */
 @Composable
-private fun BrowserSelectionBar(state: AppState) {
+internal fun BrowserSelectionBar(state: AppState) {
     val c = AdtTheme.colors
     val paths = state.selection.toList()
     // Listede zaten bilinen türler kullanılır: 10.000 seçili dosyada diske tek tek sormak arayüzü dondururdu.

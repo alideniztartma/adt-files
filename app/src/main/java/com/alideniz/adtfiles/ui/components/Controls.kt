@@ -48,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -111,16 +113,24 @@ fun AdtSlider(
 @Composable
 fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val c = AdtTheme.colors
+    val shape = AdtTheme.pillShape
+    val on by animateFloatAsState(if (checked) 1f else 0f, spring(dampingRatio = 0.75f, stiffness = 700f), label = "toggle")
+    val bg by androidx.compose.animation.animateColorAsState(if (checked) c.accent else c.line, tween(180), label = "toggleBg")
+    val knob by androidx.compose.animation.animateColorAsState(
+        if (checked) c.onAccent else if (c.isDark) c.muted else c.paper, tween(180), label = "toggleKnob",
+    )
     Box(
         modifier
-            .size(width = 46.dp, height = 26.dp)
-            .background(if (checked) c.ink else Color.Transparent)
-            .border(1.5.dp, c.ink)
+            .size(width = 48.dp, height = 28.dp)
+            .clip(shape)
+            .background(bg)
+            // Kapalı anahtar kart zemininde de seçilebilsin
+            .border(1.dp, if (checked) Color.Transparent else c.faint.copy(alpha = 0.5f), shape)
             .press(role = androidx.compose.ui.semantics.Role.Switch, toggled = checked, onClick = { onChange(!checked) })
             .padding(4.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Box(Modifier.size(16.dp).background(if (checked) c.accent else c.ink))
+        Box(Modifier.graphicsLayer { translationX = on.coerceIn(-0.1f, 1.1f) * 20.dp.toPx() }.size(20.dp).clip(shape).background(knob))
     }
 }
 
@@ -139,12 +149,15 @@ fun TextInput(
     keyboardType: KeyboardType = KeyboardType.Text,
 ) {
     val c = AdtTheme.colors
+    var focused by remember { mutableStateOf(false) }
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .border(1.5.dp, c.ink, AdtTheme.shape)
-            .padding(horizontal = 14.dp),
+            .heightIn(min = 54.dp)
+            .clip(AdtTheme.shape)
+            .background(c.surface)
+            .border(1.5.dp, if (focused) c.accent else Color.Transparent, AdtTheme.shape)
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -168,18 +181,11 @@ fun TextInput(
                 keyboardActions = KeyboardActions(onSearch = { onSubmit?.invoke() }, onDone = { onSubmit?.invoke() }),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused }
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             )
         }
         if (trailing != null) trailing()
-    }
-}
-
-@Composable
-fun Avatar(text: String, modifier: Modifier = Modifier, size: Dp = 40.dp) {
-    val c = AdtTheme.colors
-    Box(modifier.size(size).clip(CircleShape).background(c.ink), contentAlignment = Alignment.Center) {
-        Txt(text.take(2).uppercase(), AdtTheme.type.label, color = c.paper)
     }
 }
 

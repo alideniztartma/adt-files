@@ -45,6 +45,7 @@ import com.alideniz.adtfiles.ui.screens.AppDialogLayer
 import com.alideniz.adtfiles.ui.screens.AppSheetLayer
 import com.alideniz.adtfiles.ui.screens.ArchiveScreen
 import com.alideniz.adtfiles.ui.screens.BrowserScreen
+import com.alideniz.adtfiles.ui.screens.CategoryScreen
 import com.alideniz.adtfiles.ui.screens.HomeDrawer
 import com.alideniz.adtfiles.ui.screens.ImageViewerScreen
 import com.alideniz.adtfiles.ui.screens.RecentScreen
@@ -101,6 +102,7 @@ fun AppRoot(state: AppState) {
                 Screen.Trash -> TrashScreen(state)
                 Screen.Recent -> RecentScreen(state)
                 is Screen.Analysis -> AnalysisScreen(state, s.root)
+                is Screen.Category -> CategoryScreen(state, s.category)
             }
         }
 

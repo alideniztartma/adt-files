@@ -154,10 +154,10 @@ internal object ZipBackend {
                 ctx.ensureActive()
                 ctx.progress(doneBytes, total, e.name)
                 target.parentFile?.let { resolver.ensureDir(it) }
-                val tmp = partFileFor(target)
+                val part = resolver.part(target)
                 try {
                     var written = 0L
-                    FileOutputStream(tmp).use { fos ->
+                    FileOutputStream(part.file).use { fos ->
                         val out = BufferedOutputStream(fos, BUF_SIZE)
                         reading(e, password, passwordProven) {
                             zf.getInputStream(h).use { input ->
@@ -174,12 +174,12 @@ internal object ZipBackend {
                         out.flush()
                     }
                     if (written != e.size) throw IOException("“${e.name}” eksik çıktı: arşiv bozuk olabilir")
-                    commitPart(tmp, target, e.modified)
+                    part.commit(e.modified)
                     if (e.encrypted && e.size > 0) passwordProven = true
                     done.add(e.path)
                     count++
                 } finally {
-                    TempFiles.release(tmp)
+                    part.discard()
                 }
             }
             applyDirTimes(dirTimes)
