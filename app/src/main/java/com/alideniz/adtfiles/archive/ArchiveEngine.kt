@@ -399,6 +399,10 @@ object ArchiveEngine {
             ArchiveType.ZIP -> ZipBackend.open(path, null)
             else -> TarBackend.open(path, kind)
         }
+        if (opts.type == ArchiveType.SEVEN_Z && pw != null && opts.encryptNames) {
+            val open = try { SevenZipBackend.openRaw(path, null).close(); true } catch (_: PasswordRequiredException) { false }
+            if (open) fail("dosya adları şifrelenemedi")
+        }
         val inside = HashMap<String, Long>()
         for (e in info.entries) if (!e.isDir) inside[e.path] = e.size
         for (i in items) {
@@ -578,21 +582,20 @@ object ArchiveEngine {
                     if (paths.any { it == newPath || it.startsWith("$newPath/") }) throw IOException("Bu adda bir öğe zaten var")
                 }
                 when (val route = editRoute(archivePath)) {
-                    is EditRoute.Seven -> passwordLoop(archivePath, password, ctx) { pw ->
-                        var planned = false
-                        try {
-                            SevenZipBackend.update(archivePath, pw, ctx) { raw ->
-                                checkClash(synthesizeDirs(raw).map { it.path })
-                                planned = true
-                                if (raw.none { mapPath(it.path) != null }) return@update null
-                                raw.map { e ->
-                                    val np = mapPath(e.path)
-                                    if (np != null) SevenZipBackend.Upd.Rename(e.index, np) else SevenZipBackend.Upd.Keep(e.index)
-                                }
+                    is EditRoute.Seven -> if (File(archivePath).name.endsWith(".zip", true)) {
+                        // Ad değiştirmek şifre istemez; 7-Zip ise akışla yazılmış zip'lerde bunu hiç yapamaz.
+                        ZipBackend.rename(archivePath, { raw ->
+                            checkClash(synthesizeDirs(raw).map { it.path })
+                            raw.mapNotNull { e -> mapPath(e.path)?.let { e.index to it } }.toMap()
+                        }, ctx)
+                    } else passwordLoop(archivePath, password, ctx) { pw ->
+                        SevenZipBackend.update(archivePath, pw, ctx) { raw ->
+                            checkClash(synthesizeDirs(raw).map { it.path })
+                            if (raw.none { mapPath(it.path) != null }) return@update null
+                            raw.map { e ->
+                                val np = mapPath(e.path)
+                                if (np != null) SevenZipBackend.Upd.Rename(e.index, np) else SevenZipBackend.Upd.Keep(e.index)
                             }
-                        } catch (e: IOException) {
-                            if (!planned || !File(archivePath).name.endsWith(".zip", true)) throw e
-                            ZipBackend.rename(archivePath, mapPath, ctx)
                         }
                     }
                     is EditRoute.Tar -> {

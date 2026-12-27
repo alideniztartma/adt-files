@@ -161,10 +161,14 @@ internal class MultiPartInStream(files: List<File>) : IInStream, Closeable {
 }
 
 /**
- * Parçalara bölerek yazan, aranabilir 7z çıkış akışı: "<base>.001", "<base>.002"…
+ * Aranabilir 7z çıkış akışı: [split] ise parçalara bölünür ("<base>.001", "<base>.002"…), değilse tek dosyadır.
  * 7z biçimi sonunda başa dönüp başlığı yazdığı için seek desteği şarttır.
  */
-internal class VolumedOutStream(private val basePath: String, private val volumeSize: Long) : IOutStream, Closeable {
+internal class VolumedOutStream private constructor(private val basePath: String, private val volumeSize: Long, private val split: Boolean) :
+    IOutStream, Closeable {
+    constructor(basePath: String, volumeSize: Long) : this(basePath, volumeSize, true)
+    constructor(file: File) : this(file.path, Long.MAX_VALUE, false)
+
     private val vols = ArrayList<RandomAccessFile?>()
     private var pos = 0L
     private var length = 0L
@@ -173,7 +177,7 @@ internal class VolumedOutStream(private val basePath: String, private val volume
         require(volumeSize > 0)
     }
 
-    fun volumeFile(i: Int): File = File(basePath + "." + (i + 1).toString().padStart(3, '0'))
+    fun volumeFile(i: Int): File = if (!split) File(basePath) else File(basePath + "." + (i + 1).toString().padStart(3, '0'))
 
     private fun vol(i: Int): RandomAccessFile {
         while (vols.size <= i) vols.add(null)
@@ -183,6 +187,24 @@ internal class VolumedOutStream(private val basePath: String, private val volume
             vols[i] = r
         }
         return r
+    }
+
+    /** Yazılmış bir yeri geri okur (konumu değiştirmez). */
+    @Synchronized
+    fun readAt(at: Long, len: Int): ByteArray {
+        if (at < 0 || len < 0 || at + len > length) throw IOException("Arşivin sonu beklenmedik yerde")
+        val out = ByteArray(len)
+        var n = 0
+        while (n < len) {
+            val p = at + n
+            val r = vol((p / volumeSize).toInt())
+            val local = p % volumeSize
+            val part = minOf((len - n).toLong(), volumeSize - local).toInt()
+            r.seek(local)
+            r.readFully(out, n, part)
+            n += part
+        }
+        return out
     }
 
     @Synchronized
@@ -237,8 +259,22 @@ internal class VolumedOutStream(private val basePath: String, private val volume
         }
     }
 
+    /** Dizini yenisiyle değiştirir. */
+    fun apply(p: SevenZipHeader.Patch) {
+        setSize(p.at)
+        seek(p.at, ISeekableStream.SEEK_SET)
+        write(p.tail)
+        seek(0, ISeekableStream.SEEK_SET)
+        write(p.signature)
+    }
+
     override fun close() {
         for (r in vols) closeQuietly(r)
+    }
+
+    companion object {
+        /** Bitmiş, tek parça bir 7z'yi dizinini değiştirmek üzere açar. */
+        fun existing(file: File): VolumedOutStream = VolumedOutStream(file).also { it.length = file.length() }
     }
 }
 

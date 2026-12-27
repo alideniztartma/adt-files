@@ -12,7 +12,6 @@ import net.sf.sevenzipjbinding.ICryptoGetTextPassword
 import net.sf.sevenzipjbinding.IInArchive
 import net.sf.sevenzipjbinding.IInStream
 import net.sf.sevenzipjbinding.IOutCreateCallback
-import net.sf.sevenzipjbinding.IOutFeatureSetEncryptHeader
 import net.sf.sevenzipjbinding.IOutItem7z
 import net.sf.sevenzipjbinding.IOutItemAllFormats
 import net.sf.sevenzipjbinding.IOutStream
@@ -153,7 +152,7 @@ internal object SevenZipBackend {
                 comment = comment?.takeIf { it.isNotBlank() },
                 totalSize = raw.filter { !it.isDir }.sumOf { it.size },
                 packedSize = packed,
-                editable = ArchiveEngine.isEditable(path) && !headerEnc,
+                editable = ArchiveEngine.isEditable(path),
             )
         }
     }
@@ -473,41 +472,35 @@ internal object SevenZipBackend {
     fun create7z(items: List<SourceItem>, outPath: String, opts: CompressOptions, ctx: TaskContext): String {
         if (!ArchiveEngine.nativeReady()) throw UnsupportedArchiveException("7-Zip yerel kütüphanesi yüklenemedi")
         val password = opts.password?.takeIf { it.isNotEmpty() }
-        val out = SevenZip.openOutArchive7z()
         val level = if (opts.method == CompressMethod.STORE) 0 else opts.level.coerceIn(0, 9)
-        out.setLevel(level)
-        out.setSolid(opts.solid)
-        if (opts.threads > 0) out.setThreadCount(opts.threads)
-        if (password != null && opts.encryptNames) out.setHeaderEncryption(true)
-        val cb = Create7zCb(items, password, ctx)
-        var stream: Closeable? = null
-        var result = outPath
+        val stream = if (opts.volumeSize > 0) VolumedOutStream(outPath, opts.volumeSize) else VolumedOutStream(File(outPath))
         try {
-            val outStream: IOutStream
-            if (opts.volumeSize > 0) {
-                val vs = VolumedOutStream(outPath, opts.volumeSize)
-                stream = vs
-                outStream = vs
-                result = vs.volumeFile(0).path
-                out.createArchive(outStream, items.size, cb)
-            } else {
-                val f = File(outPath)
-                val raf = RandomAccessFile(f, "rw")
-                stream = raf
-                raf.setLength(0)
-                outStream = RandomAccessFileOutStream(raf)
-                out.createArchive(outStream, items.size, cb)
-            }
+            if (SevenZipBundle.suits(items, opts)) SevenZipBundle.create(items, stream, opts, level, password, ctx)
+            else createEach(items, stream, opts, level, password, ctx)
         } catch (e: SevenZipException) {
             if (ctx.isCancelled) throw cancelled()
             throw IOException(rootMessage(e) ?: "7z oluşturulamadı", e)
         } finally {
-            cb.closeAll()
             closeQuietly(stream)
-            closeQuietly(out)
         }
         if (ctx.isCancelled) throw cancelled()
-        return result
+        return stream.volumeFile(0).path
+    }
+
+    /** Dosyaları 7-Zip'e tek tek verir (katı olmayan ya da tek dosyalı arşiv). */
+    private fun createEach(items: List<SourceItem>, stream: VolumedOutStream, opts: CompressOptions, level: Int, password: String?, ctx: TaskContext) {
+        val out = SevenZip.openOutArchive7z()
+        val cb = Create7zCb(items, password, ctx)
+        try {
+            out.setLevel(level)
+            out.setSolid(opts.solid)
+            if (opts.threads > 0) out.setThreadCount(opts.threads)
+            out.createArchive(stream, items.size, cb)
+        } finally {
+            cb.closeAll()
+            closeQuietly(out)
+        }
+        if (password != null && opts.encryptNames) SevenZipHeader.encryptNames(stream::readAt, password)?.let { stream.apply(it) }
     }
 
     // ---------------------------------------------------------------- düzenleme (7z / zip)
@@ -595,6 +588,7 @@ internal object SevenZipBackend {
         val original = File(path)
         val tmp = partFileFor(original)
         var expected = 0
+        var secret = false
         try {
             openRaw(path, password).use { op ->
                 val raw = rawEntries(op, ArchiveEngine.baseName(original.name))
@@ -613,9 +607,7 @@ internal object SevenZipBackend {
                     throw UnsupportedArchiveException("Bu arşiv biçimi düzenlenemez")
                 }
                 val out = op.archive.getConnectedOutArchive()
-                if (fmt == ArchiveFormat.SEVEN_ZIP && op.headerEncrypted) {
-                    (out as? IOutFeatureSetEncryptHeader)?.setHeaderEncryption(true)
-                }
+                secret = fmt == ArchiveFormat.SEVEN_ZIP && op.headerEncrypted
                 val cb = UpdateCb(plan, password, ctx)
                 val raf = RandomAccessFile(tmp, "rw")
                 raf.setLength(0)
@@ -631,6 +623,8 @@ internal object SevenZipBackend {
                 }
             }
             ctx.ensureActive()
+            // Adları gizli bir arşiv düzenlenince de gizli kalmalı.
+            if (secret) VolumedOutStream.existing(tmp).use { v -> SevenZipHeader.encryptNames(v::readAt, password.orEmpty())?.let { v.apply(it) } }
             // Yenisi açılıyor ve beklenen sayıda girdi içeriyorsa tek adımda eskisinin yerine geçer.
             val got = try {
                 if (expected == 0) 0 // boş kalan arşiv: bazı biçimlerde açılacak bir şey yok

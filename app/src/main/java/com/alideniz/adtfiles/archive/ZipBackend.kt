@@ -228,44 +228,31 @@ internal object ZipBackend {
     }
 
     /**
-     * Zip içinde yeniden adlandırma, zip4j ile. 7-Zip bunu "veri tanımlayıcılı" (akışla yazılmış) zip'lerde
-     * yapamaz; bu uygulamanın ve pek çok programın yazdığı zip'ler öyledir. Kopya üzerinde çalışır, sonuç
-     * tam beklenen adları taşımıyorsa asıl arşive dokunulmaz.
+     * Zip içinde yeniden adlandırma. [plan] ham girdilerden (sıra numarası → yeni yol) eşlemesini verir. Kopya
+     * üzerinde çalışır; sonuç beklenen adları, boyutları ve sağlamaları taşımıyorsa asıl arşive dokunulmaz.
      */
-    fun rename(path: String, mapPath: (String) -> String?, ctx: TaskContext) {
+    fun rename(path: String, plan: (List<ArchiveEntry>) -> Map<Int, String>, ctx: TaskContext) {
         val original = File(path)
         val dir = original.absoluteFile.parentFile ?: throw IOException("Geçersiz arşiv yolu")
-        Space.require(dir, original.length() * 2)
-        fun renamed(name: String): String =
-            mapPath(normEntryPath(name))?.let { if (name.endsWith("/")) "$it/" else it } ?: name
-        fun names(f: File): List<String> = ZipFile(f).use { z -> z.getFileHeaders().map { it.getFileName().orEmpty() } }
-
-        val before = names(original)
-        // Klasörün kendi girdisi varsa o yeter (zip4j altındakileri de taşır); yoksa dosyalar tek tek.
-        val moved = before.filter { renamed(it) != it }
-        val top = moved.minByOrNull { it.length }?.takeIf { d -> d.endsWith("/") && moved.all { it.startsWith(d) } }
-        val map = (if (top != null) listOf(top) else moved).associateWith { renamed(it) }
-        if (map.isEmpty()) return
-
-        val stage = TempFiles.createDir(dir)
+        fun raw(p: String) = SevenZipBackend.openRaw(p, null).use { SevenZipBackend.rawEntries(it, "") }
+        val before = raw(path)
+        val names = plan(before)
+        if (names.isEmpty()) return
+        Space.require(dir, original.length())
+        val tmp = TempFiles.create(dir)
         try {
-            val copy = File(stage, original.name)
-            original.inputStream().use { i ->
-                copy.outputStream().use { o ->
-                    var n = 0L
-                    copyStream(i, o, ctx) { b -> n += b; ctx.progress(n, original.length(), original.name) }
-                }
-            }
-            ZipFile(copy).use { it.renameFiles(map) }
-            val got = names(copy).sorted()
-            val want = before.map { renamed(it) }.sorted()
-            if (got != want) {
-                throw IOException("Yeniden adlandırılamadı; arşiv olduğu gibi duruyor", IOException("beklenen $want, çıkan $got"))
-            }
+            ZipRenamer.rename(original, tmp, names, before.size, ctx)
             ctx.ensureActive()
-            CopyEngine.moveOver(copy, original)
+            val after = raw(tmp.path)
+            val same = after.size == before.size && before.indices.all { i ->
+                val o = before[i]
+                val n = after[i]
+                n.path == (names[o.index] ?: o.path) && n.size == o.size && n.crc == o.crc && n.isDir == o.isDir && n.encrypted == o.encrypted
+            }
+            if (!same) throw IOException("Yeni arşiv doğrulanamadı; eskisi olduğu gibi duruyor")
+            CopyEngine.moveOver(tmp, original)
         } finally {
-            TempFiles.release(stage)
+            TempFiles.release(tmp)
         }
     }
 
