@@ -1,0 +1,55 @@
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+
+com.alideniz.adtfiles.DeviceSpeedTest:...
+
+Time: 141.854
+
+OK (3 tests)
+
+
+
+HIZ --------- beginning of main
+HIZ listele 2000 (ilk)            538 ms
+HIZ tek klasör 5000 listele       860 ms
+HIZ tek klasör 5000 listele       664 ms
+HIZ klasör boyutu                 108 ms
+HIZ kopyala 2000 küçük           7202 ms
+HIZ zip oluştur 2000 küçük       1658 ms
+HIZ zip listele                    63 ms
+HIZ zip çıkar 2000               5607 ms
+HIZ 7z oluştur 2000 küçük        1349 ms
+HIZ 7z listele                     44 ms
+HIZ 7z çıkar 2000                5285 ms
+HIZ tar.zst oluştur 2000 küçük   3540 ms
+HIZ tar.zst listele               711 ms
+HIZ tar.zst çıkar 2000           9799 ms
+HIZ tar.gz oluştur 2000 küçük    3413 ms
+HIZ tar.gz listele                574 ms
+HIZ tar.gz çıkar 2000            6219 ms
+HIZ zip oluştur 60 MB             820 ms
+HIZ zip çıkar 60 MB               411 ms
+HIZ 7z oluştur 60 MB             3223 ms
+HIZ 7z çıkar 60 MB                339 ms
+HIZ kopyala 60 MB                 181 ms
+HIZ sil (hepsi)                  2485 ms
+HIZ 500 x yok mu diye bak          27 ms
+HIZ 500 x oluştur+yaz             843 ms
+HIZ 500 x var mı diye bak          23 ms
+HIZ 500 x boyut+tarih+tür (ayrı)     34 ms
+HIZ 500 x tek seferde bilgi        12 ms
+HIZ 500 x tek seferde bilgi, 6 kol     14 ms
+HIZ 500 x gerçek yol               23 ms
+HIZ 500 x tarih koy                34 ms
+HIZ 500 x oku                      99 ms
+HIZ 500 x diske indir             389 ms
+HIZ 500 x adını değiştir          628 ms
+HIZ klasör adını değiştir (500 dosya)    322 ms
+HIZ 500 x oluştur+yaz, 6 kol      777 ms
+HIZ 500 x adını değiştir, 6 kol    622 ms
+HIZ 500 x gizli klasöre yaz       746 ms
+HIZ 500 x sil                     537 ms
+çöp toplama satırı: 0
+çökme yok: motor
