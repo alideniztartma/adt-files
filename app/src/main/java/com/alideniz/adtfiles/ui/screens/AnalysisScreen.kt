@@ -178,7 +178,7 @@ internal fun AnalysisContent(
                 },
             ) {
                 if (view is AnView.Folder) IconBtn(AdtIcons.FolderOpen, "Klasörü aç", { state.goToDir(view.node.path) })
-                if (report != null) IconBtn(AdtIcons.Refresh, "Yeniden tara", { views = listOf(AnView.Overview); onRescan() })
+                if (report != null) IconBtn(AdtIcons.Refresh, "Yeniden tara", { state.duplicates = null; views = listOf(AnView.Overview); onRescan() })
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -202,6 +202,7 @@ internal fun AnalysisContent(
                         }
                     }
                     when (view) {
+                        AnView.Twins -> Unit // yukarıda ayrı çizilir
                         AnView.Overview -> {
                             item(key = "ozet") { Summary(report, volume, onTrash = { state.openTool(Screen.Trash) }) }
                             if (report.root.files > 1) item(key = "ayni") {
